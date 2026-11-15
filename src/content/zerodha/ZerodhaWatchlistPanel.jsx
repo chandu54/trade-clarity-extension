@@ -1,7 +1,14 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { getSundayOfWeek, getLocalDateString } from '../../utils/weekHelpers';
 import { fetchStockQuotes } from '../../utils/yahooFinanceMap';
-import { calculateDaysAway, globalFundamentalsCache } from '../../utils/stockAnalysisApi';
+import {
+  calculateDaysAway,
+  globalFundamentalsCache,
+  globalEarningsCache,
+  fetchNseEarningsDate,
+  fetchStockSummary,
+  isContextInvalidError,
+} from '../../utils/stockAnalysisApi';
 import { formatSectionTitle } from '../../utils/paramUtils';
 
 const FLAG_COLOR_MAP = {
@@ -16,6 +23,12 @@ export default function ZerodhaWatchlistPanel({
   appData,
   region = 'IN',
   activeSymbol,
+  selectedDate: propSelectedDate,
+  onDateChange,
+  weekKey: propWeekKey,
+  selectedWatchlist: propSelectedWatchlist,
+  onWatchlistChange,
+  onCreateWatchlist,
   onSelectStock,
   onOpenContextMenu,
   onUpdateStockFlag,
@@ -28,8 +41,34 @@ export default function ZerodhaWatchlistPanel({
   onQuotesChange,
 }) {
   const [isCollapsed, setIsCollapsed] = useState(false);
-  const [selectedDate, setSelectedDate] = useState(() => getLocalDateString(new Date()));
-  const [selectedWatchlist, setSelectedWatchlist] = useState('ALL');
+  const [internalDate, setInternalDate] = useState(() => {
+    try {
+      const saved = localStorage.getItem('tc_zerodha_selected_date');
+      if (saved) return saved;
+    } catch (_e) {}
+    return getLocalDateString(new Date());
+  });
+
+  const selectedDate = propSelectedDate || internalDate;
+  const setSelectedDate = useCallback(
+    (newDate) => {
+      setInternalDate(newDate);
+      if (onDateChange) onDateChange(newDate);
+      try {
+        localStorage.setItem('tc_zerodha_selected_date', newDate);
+      } catch (_e) {}
+    },
+    [onDateChange]
+  );
+  const [internalWatchlist, setInternalWatchlist] = useState('ALL');
+  const selectedWatchlist = propSelectedWatchlist !== undefined ? propSelectedWatchlist : internalWatchlist;
+  const setSelectedWatchlist = useCallback(
+    (wl) => {
+      setInternalWatchlist(wl);
+      if (onWatchlistChange) onWatchlistChange(wl);
+    },
+    [onWatchlistChange]
+  );
   const [grouping, setGrouping] = useState('sector'); // 'none' | 'sector' | 'flag' | 'tag'
   const [isGroupMenuOpen, setIsGroupMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -42,6 +81,26 @@ export default function ZerodhaWatchlistPanel({
   });
   const [flagMenuSymbol, setFlagMenuSymbol] = useState(null);
   const [flagMenuPos, setFlagMenuPos] = useState({ x: 0, y: 0 });
+  const flagAutoCloseTimerRef = useRef(null);
+
+  const clearFlagAutoCloseTimer = useCallback(() => {
+    if (flagAutoCloseTimerRef.current) {
+      clearTimeout(flagAutoCloseTimerRef.current);
+      flagAutoCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const startFlagAutoCloseTimer = useCallback((delayMs = 2500) => {
+    clearFlagAutoCloseTimer();
+    flagAutoCloseTimerRef.current = setTimeout(() => {
+      setFlagMenuSymbol(null);
+    }, delayMs);
+  }, [clearFlagAutoCloseTimer]);
+
+  useEffect(() => {
+    return () => clearFlagAutoCloseTimer();
+  }, [clearFlagAutoCloseTimer]);
+
   const [recentFlagColor, setRecentFlagColor] = useState(() => {
     try {
       const saved = localStorage.getItem('tc_recent_flag_color');
@@ -50,7 +109,10 @@ export default function ZerodhaWatchlistPanel({
     return 'red';
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const isRefreshingRef = useRef(false);
+  const attemptedSymbolsRef = useRef(new Set());
   const [liveQuotes, setLiveQuotes] = useState({});
+  const [watchlistEarnings, setWatchlistEarnings] = useState({});
 
   // Resizable Panel Width State (clamped 240px - 700px, persisted)
   const [panelWidth, setPanelWidth] = useState(() => {
@@ -78,8 +140,14 @@ export default function ZerodhaWatchlistPanel({
 
   // Compute Sunday-based Week Key
   const weekKey = useMemo(() => {
+    if (propWeekKey) return propWeekKey;
+    if (!selectedDate) return getSundayOfWeek(getLocalDateString(new Date()));
+    const regionBucket = appData?.weeks?.[region] || appData?.weeks;
+    if (regionBucket && regionBucket[selectedDate]) {
+      return selectedDate;
+    }
     return getSundayOfWeek(selectedDate);
-  }, [selectedDate]);
+  }, [propWeekKey, selectedDate, appData, region]);
 
   // Extract stocks bucket for current week and region
   const weekStocksMap = useMemo(() => {
@@ -119,8 +187,8 @@ export default function ZerodhaWatchlistPanel({
     return list;
   }, [appData, weekStocksMap]);
 
-  // Filter and sort stocks list
-  const stockList = useMemo(() => {
+  // Filter and sort stocks list (base list before quote injection)
+  const rawStockList = useMemo(() => {
     let stocks = Object.values(weekStocksMap);
 
     // Apply custom ordering if saved
@@ -138,10 +206,15 @@ export default function ZerodhaWatchlistPanel({
     // Watchlist filter (matches both ID and name for backwards compatibility)
     if (selectedWatchlist !== 'ALL') {
       const targetWl = (appData?.watchlists || []).find((w) => w.id === selectedWatchlist || w.name === selectedWatchlist);
-      const targetName = targetWl?.name;
+      const targetId = targetWl?.id || selectedWatchlist;
+      const targetName = targetWl?.name || selectedWatchlist;
       stocks = stocks.filter((s) => {
         if (Array.isArray(s.watchlists)) {
-          return s.watchlists.includes(selectedWatchlist) || (targetName && s.watchlists.includes(targetName));
+          return (
+            s.watchlists.includes(targetId) ||
+            s.watchlists.includes(targetName) ||
+            s.watchlists.includes(selectedWatchlist)
+          );
         }
         return false;
       });
@@ -160,8 +233,12 @@ export default function ZerodhaWatchlistPanel({
       });
     }
 
-    // Inject live quotes into stocks
-    return stocks.map((s) => {
+    return stocks;
+  }, [weekStocksMap, customOrder, selectedWatchlist, searchQuery, appData?.watchlists]);
+
+  // Inject live quotes into stocks (reactive to liveQuotes without recomputing base ordering)
+  const stockList = useMemo(() => {
+    return rawStockList.map((s) => {
       const clean = (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
       const quote = liveQuotes[clean] || liveQuotes[s.symbol];
       if (quote) {
@@ -176,7 +253,7 @@ export default function ZerodhaWatchlistPanel({
       }
       return s;
     });
-  }, [weekStocksMap, customOrder, selectedWatchlist, searchQuery, liveQuotes]);
+  }, [rawStockList, liveQuotes]);
 
   // Group stocks into categories
   const groupedStocks = useMemo(() => {
@@ -271,16 +348,37 @@ export default function ZerodhaWatchlistPanel({
     }
   }, [visibleStocksOrdered, onVisibleStocksChange]);
 
-  // Handle quote refresh
-  const handleRefreshQuotes = async () => {
-    const symbols = stockList.map((s) => s.symbol).filter(Boolean);
+  // Handle quote refresh (force=true triggers full refresh and clears attempted cache)
+  const handleRefreshQuotes = useCallback(async (force = false) => {
+    if (isRefreshingRef.current) return;
+    const symbols = rawStockList.map((s) => s.symbol).filter(Boolean);
     if (symbols.length === 0) return;
 
+    if (force) {
+      attemptedSymbolsRef.current.clear();
+    }
+
+    const symbolsToFetch = force
+      ? symbols
+      : symbols.filter((sym) => {
+          const clean = sym.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+          return !liveQuotes[clean] && !liveQuotes[sym] && !attemptedSymbolsRef.current.has(clean);
+        });
+
+    if (symbolsToFetch.length === 0) return;
+
+    // Record as attempted to eliminate any possibility of infinite polling on missing quotes
+    symbolsToFetch.forEach((sym) => {
+      const clean = sym.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+      attemptedSymbolsRef.current.add(clean);
+    });
+
+    isRefreshingRef.current = true;
     setIsRefreshing(true);
     try {
       const countrySuffix = region === 'IN' ? '.NS' : '';
-      const mappedSymbols = symbols.map((sym) => (sym.includes('.') ? sym : `${sym}${countrySuffix}`));
-      const quotesList = await fetchStockQuotes(mappedSymbols, region, null, true);
+      const mappedSymbols = symbolsToFetch.map((sym) => (sym.includes('.') ? sym : `${sym}${countrySuffix}`));
+      const quotesList = await fetchStockQuotes(mappedSymbols, region, null, force);
 
       const normalizedQuotes = {};
       if (Array.isArray(quotesList)) {
@@ -300,23 +398,130 @@ export default function ZerodhaWatchlistPanel({
         return updated;
       });
     } catch (err) {
-      console.warn('[ZerodhaWatchlistPanel] Failed to refresh quotes:', err);
+      if (!isContextInvalidError(err)) {
+        console.warn('[ZerodhaWatchlistPanel] Failed to refresh quotes:', err);
+      }
     } finally {
+      isRefreshingRef.current = false;
       setIsRefreshing(false);
     }
-  };
+  }, [rawStockList, liveQuotes, region, onQuotesChange]);
+
+  // Derived stock symbols signature to decouple effect from liveQuotes mutations
+  const stockSymbolsSignature = useMemo(() => {
+    return rawStockList.map((s) => s.symbol).filter(Boolean).sort().join(',');
+  }, [rawStockList]);
 
   // Auto-fetch quotes if any stocks in the selected watchlist are missing live quotes
   useEffect(() => {
-    if (!stockList || stockList.length === 0) return;
-    const hasUnfetched = stockList.some((s) => {
+    if (!stockSymbolsSignature) return;
+    const hasUnfetched = rawStockList.some((s) => {
       const clean = (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-      return !liveQuotes[clean] && !liveQuotes[s.symbol];
+      return !liveQuotes[clean] && !liveQuotes[s.symbol] && !attemptedSymbolsRef.current.has(clean);
     });
-    if (hasUnfetched && !isRefreshing) {
-      handleRefreshQuotes();
+    if (hasUnfetched && !isRefreshingRef.current) {
+      handleRefreshQuotes(false);
     }
-  }, [selectedWatchlist, stockList]);
+  }, [stockSymbolsSignature, selectedWatchlist]);
+
+  // Background fetch earnings dates for watchlist stocks (matches EditStockModal fetchSidebarEarnings)
+  useEffect(() => {
+    if (!rawStockList || rawStockList.length === 0) return;
+    let isCancelled = false;
+
+    const symbols = rawStockList
+      .map((s) => (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase())
+      .filter(Boolean);
+
+    const toFetch = symbols.filter((sym) => {
+      const q = liveQuotes[sym];
+      const we = watchlistEarnings[sym];
+      const cached = globalFundamentalsCache.get(`${sym}_${region}`) || globalFundamentalsCache.get(`${sym}.NS_${region}`);
+      const cachedEarn = globalEarningsCache.get(sym);
+      return !(
+        q?.earningsDate ||
+        typeof q?.earningsDaysAway === 'number' ||
+        we?.earningsDate ||
+        typeof we?.earningsDaysAway === 'number' ||
+        cached?.data?.catalysts?.earningsDate ||
+        cachedEarn?.earningsDate ||
+        typeof cachedEarn?.earningsDaysAway === 'number'
+      );
+    });
+
+    if (toFetch.length === 0) return;
+
+    const runEarningsFetch = async () => {
+      let stillNeedYahoo = toFetch;
+      if (region === 'IN') {
+        try {
+          const nseResults = await Promise.all(
+            toFetch.map(async (sym) => {
+              try {
+                return { sym, result: await fetchNseEarningsDate(sym) };
+              } catch {
+                return { sym, result: null };
+              }
+            })
+          );
+          if (isCancelled) return;
+          const notFound = [];
+          const newMap = {};
+          nseResults.forEach(({ sym, result }) => {
+            if (result && (result.dateStr || typeof result.daysAway === 'number')) {
+              newMap[sym] = {
+                earningsDate: result.dateStr,
+                earningsDaysAway: result.daysAway,
+              };
+              globalEarningsCache.set(sym, newMap[sym]);
+            } else {
+              notFound.push(sym);
+            }
+          });
+          if (Object.keys(newMap).length > 0) {
+            setWatchlistEarnings((prev) => ({ ...prev, ...newMap }));
+          }
+          stillNeedYahoo = notFound;
+        } catch (_e) {}
+      }
+
+      if (stillNeedYahoo.length === 0 || isCancelled) return;
+
+      const CHUNK_SIZE = 4;
+      for (let i = 0; i < stillNeedYahoo.length; i += CHUNK_SIZE) {
+        if (isCancelled) break;
+        const chunk = stillNeedYahoo.slice(i, i + CHUNK_SIZE);
+        await Promise.all(
+          chunk.map(async (sym) => {
+            try {
+              const summary = await fetchStockSummary(sym, region);
+              if (isCancelled) return;
+              if (summary?.catalysts && (summary.catalysts.earningsDate || typeof summary.catalysts.earningsDaysAway === 'number')) {
+                const item = {
+                  earningsDate: summary.catalysts.earningsDate,
+                  earningsDaysAway: summary.catalysts.earningsDaysAway,
+                };
+                globalEarningsCache.set(sym, item);
+                setWatchlistEarnings((prev) => ({
+                  ...prev,
+                  [sym]: item,
+                }));
+              }
+            } catch (_err) {}
+          })
+        );
+        if (i + CHUNK_SIZE < stillNeedYahoo.length) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+    };
+
+    runEarningsFetch();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [stockSymbolsSignature, region]);
 
   // Seamless side-by-side docking: compresses Kite's body and chart canvas
   useEffect(() => {
@@ -566,7 +771,10 @@ export default function ZerodhaWatchlistPanel({
       return;
     }
 
-    const draggedStock = stockList.find((s) => s.symbol === draggedSymbol);
+    const cleanSym = (s) => (s || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+    const cleanDragged = cleanSym(draggedSymbol);
+
+    const draggedStock = stockList.find((s) => cleanSym(s.symbol) === cleanDragged);
     if (!draggedStock) {
       handleDragEnd();
       return;
@@ -599,35 +807,43 @@ export default function ZerodhaWatchlistPanel({
       return updated;
     });
 
-    const currentSymbols = (Array.isArray(customOrder) && customOrder.length > 0)
-      ? [...customOrder]
-      : stockList.map((s) => s.symbol);
+    const existingOrder = Array.isArray(customOrder) && customOrder.length > 0 ? [...customOrder] : [];
+    const orderedClean = existingOrder.map(cleanSym);
 
-    const fromIdx = currentSymbols.indexOf(draggedSymbol);
+    stockList.forEach((st) => {
+      const c = cleanSym(st.symbol);
+      if (!orderedClean.includes(c)) {
+        existingOrder.push(st.symbol);
+        orderedClean.push(c);
+      }
+    });
+
+    const fromIdx = orderedClean.indexOf(cleanDragged);
     if (fromIdx !== -1) {
-      currentSymbols.splice(fromIdx, 1);
+      existingOrder.splice(fromIdx, 1);
+      orderedClean.splice(fromIdx, 1);
     }
 
     // Insert at beginning of target section
-    const firstOther = targetGroup.stocks.find((s) => s.symbol !== draggedSymbol);
+    const firstOther = targetGroup.stocks.find((s) => cleanSym(s.symbol) !== cleanDragged);
     if (firstOther) {
-      const toIdx = currentSymbols.indexOf(firstOther.symbol);
+      const toIdx = orderedClean.indexOf(cleanSym(firstOther.symbol));
       if (toIdx !== -1) {
-        currentSymbols.splice(toIdx, 0, draggedSymbol);
+        existingOrder.splice(toIdx, 0, draggedSymbol);
       } else {
-        currentSymbols.push(draggedSymbol);
+        existingOrder.push(draggedSymbol);
       }
     } else {
-      currentSymbols.push(draggedSymbol);
+      existingOrder.push(draggedSymbol);
     }
 
     if (onMoveStockToSection) {
-      onMoveStockToSection(draggedSymbol, targetSection, currentSymbols);
+      onMoveStockToSection(draggedSymbol, targetSection, existingOrder, weekKey);
     } else if (onReorderStocks) {
       if (targetSection?.grouping === 'flag' && onUpdateStockFlag) {
-        onUpdateStockFlag(draggedSymbol, targetSection.flagColor === 'no_flag' ? null : targetSection.flagColor);
+        onUpdateStockFlag(draggedSymbol, targetSection.flagColor === 'no_flag' ? null : targetSection.flagColor, weekKey);
       }
-      onReorderStocks(currentSymbols, weekKey);
+      onReorderStocks(existingOrder, weekKey);
     }
 
     handleDragEnd();
@@ -641,7 +857,11 @@ export default function ZerodhaWatchlistPanel({
       return;
     }
 
-    const draggedStock = stockList.find((s) => s.symbol === draggedSymbol);
+    const cleanSym = (s) => (s || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+    const cleanDragged = cleanSym(draggedSymbol);
+    const cleanTarget = cleanSym(targetStock.symbol);
+
+    const draggedStock = stockList.find((s) => cleanSym(s.symbol) === cleanDragged);
     let targetSection = null;
 
     if (grouping === 'sector') {
@@ -668,29 +888,37 @@ export default function ZerodhaWatchlistPanel({
       };
     }
 
-    const currentSymbols = (Array.isArray(customOrder) && customOrder.length > 0)
-      ? [...customOrder]
-      : stockList.map((s) => s.symbol);
+    // Build complete list of symbols preserving existing customOrder, and appending any missing stocks
+    const existingOrder = Array.isArray(customOrder) && customOrder.length > 0 ? [...customOrder] : [];
+    const orderedClean = existingOrder.map(cleanSym);
 
-    const fromIndex = currentSymbols.indexOf(draggedSymbol);
-    const toIndex = currentSymbols.indexOf(targetStock.symbol);
+    stockList.forEach((st) => {
+      const c = cleanSym(st.symbol);
+      if (!orderedClean.includes(c)) {
+        existingOrder.push(st.symbol);
+        orderedClean.push(c);
+      }
+    });
+
+    const fromIndex = orderedClean.indexOf(cleanDragged);
+    const toIndex = orderedClean.indexOf(cleanTarget);
 
     if (fromIndex !== -1 && toIndex !== -1) {
-      const newOrder = [...currentSymbols];
+      const newOrder = [...existingOrder];
       const [removed] = newOrder.splice(fromIndex, 1);
       newOrder.splice(toIndex, 0, removed);
 
       if (onMoveStockToSection) {
-        onMoveStockToSection(draggedSymbol, targetSection, newOrder);
+        onMoveStockToSection(draggedSymbol, targetSection, newOrder, weekKey);
       } else if (onReorderStocks) {
         if (targetSection?.grouping === 'flag' && onUpdateStockFlag) {
-          onUpdateStockFlag(draggedSymbol, targetSection.flagColor === 'no_flag' ? null : targetSection.flagColor);
+          onUpdateStockFlag(draggedSymbol, targetSection.flagColor === 'no_flag' ? null : targetSection.flagColor, weekKey);
         }
         onReorderStocks(newOrder, weekKey);
       }
     } else {
       if (onMoveStockToSection && targetSection) {
-        onMoveStockToSection(draggedSymbol, targetSection, currentSymbols);
+        onMoveStockToSection(draggedSymbol, targetSection, existingOrder, weekKey);
       }
     }
 
@@ -702,6 +930,17 @@ export default function ZerodhaWatchlistPanel({
       ref={panelAsideRef}
       className={`tc-zerodha-watchlist-panel ${isCollapsed ? 'collapsed' : ''} ${draggedSymbol ? 'tc-is-dragging' : ''}`}
       onKeyDown={(e) => {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          const activeEl = document.activeElement;
+          if (activeEl?.tagName !== 'INPUT' && activeEl?.tagName !== 'TEXTAREA') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (activeSymbol && onDeleteStock) {
+              onDeleteStock(activeSymbol, weekKey, selectedWatchlist);
+            }
+            return;
+          }
+        }
         // Prevent typing and panel shortcuts from triggering Kite's global shortcuts (e.g. B, S, /)
         e.stopPropagation();
       }}
@@ -790,6 +1029,19 @@ export default function ZerodhaWatchlistPanel({
           border-color: #ef4444 !important;
           color: #ffffff !important;
           transform: translateY(-50%) scale(1.08);
+        }
+        .tc-zerodha-date-input {
+          color-scheme: dark !important;
+        }
+        .tc-zerodha-date-input::-webkit-calendar-picker-indicator {
+          filter: brightness(0) saturate(100%) invert(71%) sepia(86%) saturate(1450%) hue-rotate(167deg) brightness(101%) contrast(97%) !important;
+          cursor: pointer !important;
+          opacity: 0.95 !important;
+          transition: transform 0.15s ease, opacity 0.15s ease;
+        }
+        .tc-zerodha-date-input::-webkit-calendar-picker-indicator:hover {
+          opacity: 1 !important;
+          transform: scale(1.15) !important;
         }
       `}</style>
       {/* Draggable Left Border Resizer Handle (Clean transparent grab overlay, never obscures UI) */}
@@ -1034,7 +1286,7 @@ export default function ZerodhaWatchlistPanel({
               <div
                 role="button"
                 tabIndex={0}
-                onClick={handleRefreshQuotes}
+                onClick={() => handleRefreshQuotes(true)}
                 title={isRefreshing ? "Refreshing Live Quotes..." : "Refresh Live Market Quotes"}
                 style={{
                   width: '24px',
@@ -1087,7 +1339,7 @@ export default function ZerodhaWatchlistPanel({
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={onAddStock}
+                  onClick={() => onAddStock(null, selectedWatchlist)}
                   title="Add Stock to Watchlist"
                   style={{
                     width: '24px',
@@ -1221,11 +1473,23 @@ export default function ZerodhaWatchlistPanel({
               gap: '6px',
             }}
           >
-            {/* ROW 1: Watchlist Dropdown + Date / Week Picker in ONE LINE */}
+            {/* ROW 1: Watchlist Dropdown + Add Watchlist + Date / Week Picker in ONE LINE */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <select
                 value={selectedWatchlist}
-                onChange={(e) => setSelectedWatchlist(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value === '__NEW_WATCHLIST__') {
+                    const name = prompt('Enter new watchlist name:');
+                    if (name && name.trim()) {
+                      if (onCreateWatchlist) {
+                        onCreateWatchlist(name.trim());
+                      }
+                    }
+                    return;
+                  }
+                  setSelectedWatchlist(e.target.value);
+                  e.target.blur();
+                }}
                 style={{
                   flex: 1,
                   background: '#1c2233',
@@ -1246,7 +1510,54 @@ export default function ZerodhaWatchlistPanel({
                     {w.name}
                   </option>
                 ))}
+                {onCreateWatchlist && (
+                  <option value="__NEW_WATCHLIST__" style={{ color: '#38bdf8', fontWeight: 700 }}>
+                    + New Watchlist...
+                  </option>
+                )}
               </select>
+
+              {onCreateWatchlist && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = prompt('Enter new watchlist name:');
+                    if (name && name.trim()) {
+                      onCreateWatchlist(name.trim());
+                    }
+                  }}
+                  title="Create New Watchlist"
+                  style={{
+                    background: '#1c2233',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '5px',
+                    color: '#38bdf8',
+                    width: '28px',
+                    height: '28px',
+                    minWidth: '28px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    padding: 0,
+                    boxSizing: 'border-box',
+                    flexShrink: 0,
+                    transition: 'all 0.15s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = '#27344f';
+                    e.currentTarget.style.borderColor = '#38bdf8';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = '#1c2233';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                  }}
+                >
+                  +
+                </button>
+              )}
 
               {/* Date & Week Key Pill */}
               <div
@@ -1265,18 +1576,20 @@ export default function ZerodhaWatchlistPanel({
               >
                 <input
                   type="date"
+                  className="tc-zerodha-date-input"
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
                   style={{
                     background: 'transparent',
                     border: 'none',
                     color: '#38bdf8',
+                    colorScheme: 'dark',
                     fontSize: '11px',
                     fontWeight: 700,
                     outline: 'none',
                     cursor: 'pointer',
                     fontFamily: 'inherit',
-                    width: '100px',
+                    width: '105px',
                   }}
                 />
               </div>
@@ -1530,7 +1843,7 @@ export default function ZerodhaWatchlistPanel({
                   </div>
                   {onAddStock && (
                     <button
-                      onClick={() => onAddStock(cleanActive)}
+                      onClick={() => onAddStock(cleanActive, selectedWatchlist)}
                       style={{
                         background: '#38bdf8',
                         color: '#0f172a',
@@ -1742,6 +2055,7 @@ export default function ZerodhaWatchlistPanel({
                       const isDropTarget = dragOverSymbol === s.symbol;
 
                       // Earnings resolution - comprehensive matching EditStockModal
+                      const earningsRecord = watchlistEarnings[cleanStock] || watchlistEarnings[s.symbol] || globalEarningsCache.get(cleanStock) || null;
                       const cachedFund = globalFundamentalsCache.get(`${cleanStock}_${region}`) ||
                                          globalFundamentalsCache.get(`${cleanStock}.NS_${region}`) ||
                                          globalFundamentalsCache.get(`${cleanStock}_IN`) ||
@@ -1750,6 +2064,7 @@ export default function ZerodhaWatchlistPanel({
                                               s.params?.earningsDate ||
                                               s.parameters?.earningsDate ||
                                               liveQuote?.earningsDate ||
+                                              earningsRecord?.earningsDate ||
                                               cachedFund?.data?.catalysts?.earningsDate ||
                                               null;
 
@@ -1766,111 +2081,39 @@ export default function ZerodhaWatchlistPanel({
                           earningsDays = s.parameters.earningsDaysAway;
                         } else if (typeof liveQuote?.earningsDaysAway === 'number') {
                           earningsDays = liveQuote.earningsDaysAway;
+                        } else if (typeof earningsRecord?.earningsDaysAway === 'number') {
+                          earningsDays = earningsRecord.earningsDaysAway;
                         } else if (typeof cachedFund?.data?.catalysts?.earningsDaysAway === 'number') {
                           earningsDays = cachedFund.data.catalysts.earningsDaysAway;
                         }
                       }
 
-                      // Smart & clean earnings badge (avoids cluttering rows when > 45d away or > 14d past)
+                      // Imminent earnings badge in watchlist: show only if <= 5 days from now (matches EditStockModal)
                       let earningsBadge = null;
-                      if (typeof earningsDays === 'number') {
-                        if (earningsDays >= 0 && earningsDays <= 7) {
-                          earningsBadge = (
-                            <span
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 700,
-                                padding: '1px 5px',
-                                borderRadius: '3px',
-                                background: 'rgba(249, 115, 22, 0.22)',
-                                color: '#fb923c',
-                                border: '1px solid rgba(249, 115, 22, 0.45)',
-                                whiteSpace: 'nowrap',
-                                lineHeight: '12px',
-                                flexShrink: 0,
-                              }}
-                              title={`Upcoming Earnings: ${rawEarningsDate || ''} (in ${earningsDays}d)`}
-                            >
-                              ⚡ {earningsDays === 0 ? 'TODAY' : `${earningsDays}d`}
-                            </span>
-                          );
-                        } else if (earningsDays >= 8 && earningsDays <= 21) {
-                          earningsBadge = (
-                            <span
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 600,
-                                padding: '1px 5px',
-                                borderRadius: '3px',
-                                background: 'rgba(56, 189, 248, 0.15)',
-                                color: '#38bdf8',
-                                border: '1px solid rgba(56, 189, 248, 0.35)',
-                                whiteSpace: 'nowrap',
-                                lineHeight: '12px',
-                                flexShrink: 0,
-                              }}
-                              title={`Next Earnings Date: ${rawEarningsDate || ''} (in ${earningsDays}d)`}
-                            >
-                              📅 {earningsDays}d
-                            </span>
-                          );
-                        } else if (earningsDays >= 22 && earningsDays <= 45) {
-                          earningsBadge = (
-                            <span
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 500,
-                                padding: '0 3px',
-                                color: '#64748b',
-                                whiteSpace: 'nowrap',
-                                lineHeight: '12px',
-                                flexShrink: 0,
-                                opacity: 0.8,
-                              }}
-                              title={`Next Earnings Date: ${rawEarningsDate || ''} (in ${earningsDays}d)`}
-                            >
-                              {earningsDays}d
-                            </span>
-                          );
-                        } else if (earningsDays < 0 && earningsDays >= -14) {
-                          earningsBadge = (
-                            <span
-                              style={{
-                                fontSize: '9px',
-                                fontWeight: 500,
-                                padding: '1px 4px',
-                                borderRadius: '3px',
-                                background: 'rgba(148, 163, 184, 0.12)',
-                                color: '#94a3b8',
-                                border: '1px solid rgba(148, 163, 184, 0.25)',
-                                whiteSpace: 'nowrap',
-                                lineHeight: '12px',
-                                flexShrink: 0,
-                              }}
-                              title={`Reported Earnings: ${rawEarningsDate || ''} (${Math.abs(earningsDays)}d ago)`}
-                            >
-                              ✓ Rep
-                            </span>
-                          );
-                        }
-                      } else if (rawEarningsDate) {
+                      if (typeof earningsDays === 'number' && earningsDays >= 0 && earningsDays <= 5) {
                         earningsBadge = (
                           <span
+                            className="imminent-earnings-sidebar-badge"
+                            title={`Earnings in ${earningsDays} day(s)${rawEarningsDate ? ` (${rawEarningsDate})` : ''}`}
                             style={{
-                              fontSize: '9px',
-                              fontWeight: 500,
-                              padding: '1px 4px',
-                              borderRadius: '3px',
-                              background: 'rgba(148, 163, 184, 0.12)',
-                              color: '#94a3b8',
-                              border: '1px solid rgba(148, 163, 184, 0.25)',
+                              background: 'rgba(245, 158, 11, 0.18)',
+                              color: '#f59e0b',
+                              border: '1px solid rgba(245, 158, 11, 0.4)',
+                              borderRadius: '4px',
+                              padding: '0px 4px',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              lineHeight: '1.3',
+                              marginLeft: '3px',
+                              letterSpacing: '0.2px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
                               whiteSpace: 'nowrap',
-                              lineHeight: '12px',
                               flexShrink: 0,
                             }}
-                            title={`Earnings Date: ${rawEarningsDate}`}
                           >
-                            📅 {String(rawEarningsDate).replace(/,\s*\d{4}$/, '')}
+                            {earningsDays}d
                           </span>
                         );
                       }
@@ -1893,11 +2136,16 @@ export default function ZerodhaWatchlistPanel({
                           onDragOver={(e) => handleRowDragOver(e, s.symbol)}
                           onDragLeave={(e) => handleRowDragLeave(e, s.symbol)}
                           onDrop={(e) => handleRowDrop(e, s, group)}
-                          onClick={() => onSelectStock(s)}
+                          onClick={() => {
+                            onSelectStock(s);
+                            if (document.activeElement && (document.activeElement.tagName === 'SELECT' || document.activeElement.tagName === 'BUTTON')) {
+                              document.activeElement.blur();
+                            }
+                          }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            if (onOpenContextMenu) onOpenContextMenu(e, s);
+                            if (onOpenContextMenu) onOpenContextMenu(e, s, weekKey, selectedWatchlist);
                           }}
                           title={`${s.symbol}${s.name ? ` • ${s.name}` : ''}${s.sector ? ` • ${s.sector}` : ''}${rawTags.length > 0 ? ` • ${rawTags.join(', ')}` : ''}`}
                           style={{
@@ -1983,16 +2231,18 @@ export default function ZerodhaWatchlistPanel({
 
                             {/* Flag Icon */}
                             <div
+                              className="tc-flag-trigger-btn"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const hasFlag = Boolean(s.flagColor);
                                 if (!hasFlag && onUpdateStockFlag) {
-                                  onUpdateStockFlag(s.symbol, recentFlagColor);
+                                  onUpdateStockFlag(s.symbol, recentFlagColor, weekKey);
                                 }
                                 setFlagMenuSymbol(s.symbol);
                                 const posX = Math.max(10, e.clientX - 60);
                                 const posY = e.clientY > 50 ? e.clientY - 38 : e.clientY + 22;
                                 setFlagMenuPos({ x: posX, y: posY });
+                                startFlagAutoCloseTimer(2500);
                               }}
                               title={
                                 s.flagColor
@@ -2144,7 +2394,7 @@ export default function ZerodhaWatchlistPanel({
                             onClick={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
-                              if (onDeleteStock) onDeleteStock(s.symbol);
+                              if (onDeleteStock) onDeleteStock(s.symbol, weekKey, selectedWatchlist);
                             }}
                           >
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -2172,6 +2422,8 @@ export default function ZerodhaWatchlistPanel({
           <div
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
+            onMouseEnter={clearFlagAutoCloseTimer}
+            onMouseLeave={() => startFlagAutoCloseTimer(1200)}
             className="tc-flag-palette-popover"
             style={{
               position: 'fixed',
@@ -2196,13 +2448,14 @@ export default function ZerodhaWatchlistPanel({
                   key={colorName}
                   onClick={(e) => {
                     e.stopPropagation();
+                    clearFlagAutoCloseTimer();
                     const targetSym = flagMenuSymbol;
                     setFlagMenuSymbol(null);
                     if (isSelected) {
                       // Clicking currently active color clears the flag
-                      if (onUpdateStockFlag) onUpdateStockFlag(targetSym, null);
+                      if (onUpdateStockFlag) onUpdateStockFlag(targetSym, null, weekKey);
                     } else {
-                      if (onUpdateStockFlag) onUpdateStockFlag(targetSym, colorName);
+                      if (onUpdateStockFlag) onUpdateStockFlag(targetSym, colorName, weekKey);
                       setRecentFlagColor(colorName);
                       try {
                         localStorage.setItem('tc_recent_flag_color', colorName);
@@ -2244,9 +2497,10 @@ export default function ZerodhaWatchlistPanel({
             <div
               onClick={(e) => {
                 e.stopPropagation();
+                clearFlagAutoCloseTimer();
                 const targetSym = flagMenuSymbol;
                 setFlagMenuSymbol(null);
-                if (onUpdateStockFlag) onUpdateStockFlag(targetSym, null);
+                if (onUpdateStockFlag) onUpdateStockFlag(targetSym, null, weekKey);
               }}
               style={{
                 color: '#94a3b8',

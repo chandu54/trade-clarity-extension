@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useRef, useCallback, useEffect } from 'react';
 import MovingAverageRibbon from '../../components/MovingAverageRibbon';
-import { calculateDaysAway, globalFundamentalsCache } from '../../utils/stockAnalysisApi';
+import { calculateDaysAway, globalFundamentalsCache, globalEarningsCache, fetchNseEarningsDate, fetchStockSummary } from '../../utils/stockAnalysisApi';
 import { fetchStockQuotes } from '../../utils/yahooFinanceMap';
 
 export default function ZerodhaHeaderDock({
@@ -145,12 +145,17 @@ export default function ZerodhaHeaderDock({
 
   // Dynamically fetch earnings date if not present on stock object, liveQuote, or in cache
   const [fetchedEarnings, setFetchedEarnings] = useState(null);
+  const prevSymbolRef = useRef(cleanSym);
+
+  const cachedFromGlobal = cleanSym ? (globalEarningsCache.get(cleanSym) || globalEarningsCache.get(symbol)) : null;
 
   const rawEarningsDate = stockData?.earningsDate ||
                           stockData?.params?.earningsDate ||
                           stockData?.parameters?.earningsDate ||
                           liveQuote?.earningsDate ||
                           cachedFundamentals?.data?.catalysts?.earningsDate ||
+                          cachedFromGlobal?.earningsDate ||
+                          cachedFromGlobal?.dateStr ||
                           fetchedEarnings?.earningsDate ||
                           null;
 
@@ -164,12 +169,20 @@ export default function ZerodhaHeaderDock({
           ? liveQuote.earningsDaysAway
           : typeof cachedFundamentals?.data?.catalysts?.earningsDaysAway === 'number'
             ? cachedFundamentals.data.catalysts.earningsDaysAway
-            : typeof fetchedEarnings?.earningsDaysAway === 'number'
-              ? fetchedEarnings.earningsDaysAway
-              : null;
+            : typeof cachedFromGlobal?.earningsDaysAway === 'number'
+              ? cachedFromGlobal.earningsDaysAway
+              : typeof cachedFromGlobal?.daysAway === 'number'
+                ? cachedFromGlobal.daysAway
+                : typeof fetchedEarnings?.earningsDaysAway === 'number'
+                  ? fetchedEarnings.earningsDaysAway
+                  : null;
 
   useEffect(() => {
-    setFetchedEarnings(null);
+    if (prevSymbolRef.current !== cleanSym) {
+      prevSymbolRef.current = cleanSym;
+      setFetchedEarnings(null);
+    }
+
     if (!cleanSym) return;
 
     if (rawEarningsDate || typeof rawDaysAway === 'number') {
@@ -177,22 +190,58 @@ export default function ZerodhaHeaderDock({
     }
 
     let isMounted = true;
-    const countrySuffix = region === 'IN' ? '.NS' : '';
-    const symWithSuffix = cleanSym.includes('.') ? cleanSym : `${cleanSym}${countrySuffix}`;
+    const loadEarnings = async () => {
+      try {
+        // 1. Fast-path: query NSE Event Calendar for Indian stocks (matches EditStockModal)
+        if (region === 'IN') {
+          const nseRes = await fetchNseEarningsDate(cleanSym);
+          if (isMounted && nseRes && (nseRes.dateStr || typeof nseRes.daysAway === 'number')) {
+            const data = {
+              earningsDate: nseRes.dateStr || null,
+              earningsDaysAway: typeof nseRes.daysAway === 'number'
+                ? nseRes.daysAway
+                : calculateDaysAway(nseRes.dateStr),
+            };
+            globalEarningsCache.set(cleanSym, data);
+            setFetchedEarnings(data);
+            return;
+          }
+        }
 
-    // Safely delegates to background service worker via Chrome runtime messaging to bypass CORS in content script
-    fetchStockQuotes([symWithSuffix], region, null, false).then((quotesList) => {
-      if (!isMounted) return;
-      const q = Array.isArray(quotesList) && quotesList[0];
-      if (q && (q.earningsDate || typeof q.earningsDaysAway === 'number')) {
-        setFetchedEarnings({
-          earningsDate: q.earningsDate || null,
-          earningsDaysAway: typeof q.earningsDaysAway === 'number'
-            ? q.earningsDaysAway
-            : (q.earningsDate ? calculateDaysAway(q.earningsDate) : null),
-        });
-      }
-    }).catch(() => {});
+        // 2. Full catalyst fetch via Yahoo quoteSummary (or fallback proxy)
+        const summary = await fetchStockSummary(cleanSym, region);
+        if (isMounted && summary?.catalysts && (summary.catalysts.earningsDate || typeof summary.catalysts.earningsDaysAway === 'number')) {
+          const data = {
+            earningsDate: summary.catalysts.earningsDate || null,
+            earningsDaysAway: typeof summary.catalysts.earningsDaysAway === 'number'
+              ? summary.catalysts.earningsDaysAway
+              : calculateDaysAway(summary.catalysts.earningsDate),
+          };
+          globalEarningsCache.set(cleanSym, data);
+          setFetchedEarnings(data);
+          return;
+        }
+
+        // 3. Fallback: fetchStockQuotes
+        const countrySuffix = region === 'IN' ? '.NS' : '';
+        const symWithSuffix = cleanSym.includes('.') ? cleanSym : `${cleanSym}${countrySuffix}`;
+        const quotesList = await fetchStockQuotes([symWithSuffix], region, null, false);
+        if (!isMounted) return;
+        const q = Array.isArray(quotesList) && quotesList[0];
+        if (q && (q.earningsDate || typeof q.earningsDaysAway === 'number')) {
+          const data = {
+            earningsDate: q.earningsDate || null,
+            earningsDaysAway: typeof q.earningsDaysAway === 'number'
+              ? q.earningsDaysAway
+              : (q.earningsDate ? calculateDaysAway(q.earningsDate) : null),
+          };
+          globalEarningsCache.set(cleanSym, data);
+          setFetchedEarnings(data);
+        }
+      } catch (_err) {}
+    };
+
+    loadEarnings();
 
     return () => {
       isMounted = false;
@@ -520,8 +569,8 @@ export default function ZerodhaHeaderDock({
 
       {/* Moving Average Ribbon */}
       {stockData?.params?.movingAverages && (
-        <div style={{ display: 'flex', alignItems: 'center' }} title="Moving Averages: 10, 21, 50, 200 SMA Status">
-          <MovingAverageRibbon value={stockData.params.movingAverages} variant="compact" showLabel={false} />
+        <div style={{ display: 'flex', alignItems: 'center' }} title="Moving Averages: 5, 10, 21, 50, 200 SMA Status">
+          <MovingAverageRibbon value={stockData.params.movingAverages} variant="compact" showLabel={true} />
         </div>
       )}
 

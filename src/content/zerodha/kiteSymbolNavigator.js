@@ -210,8 +210,8 @@ export function extractKiteLiveChartQuote() {
       const match = text.match(/C:?\s*([\d,]+(?:\.\d+)?)\s*([+\-−][\d,]+(?:\.\d+)?)\s*\(([+\-−][\d,]+(?:\.\d+)?)%\)/i);
       if (match) {
         const price = parseFloat(match[1].replace(/,/g, ''));
-        const diff = parseFloat(match[2].replace(/[+−]/g, '-').replace(/,/g, ''));
-        const pct = parseFloat(match[3].replace(/[+−]/g, '-').replace(/,/g, ''));
+        const diff = parseFloat(match[2].replace(/−/g, '-').replace(/\+/g, '').replace(/,/g, ''));
+        const pct = parseFloat(match[3].replace(/−/g, '-').replace(/\+/g, '').replace(/,/g, ''));
         if (!isNaN(price) && price > 0 && !isNaN(pct)) {
           return { currentPrice: price, priceDiff: diff, dailyChangePct: pct, isAdvancing: pct >= 0 };
         }
@@ -230,8 +230,8 @@ export function extractKiteLiveChartQuote() {
           const match = text.match(/C:?\s*([\d,]+(?:\.\d+)?)\s*([+\-−][\d,]+(?:\.\d+)?)\s*\(([+\-−][\d,]+(?:\.\d+)?)%\)/i);
           if (match) {
             const price = parseFloat(match[1].replace(/,/g, ''));
-            const diff = parseFloat(match[2].replace(/[+−]/g, '-').replace(/,/g, ''));
-            const pct = parseFloat(match[3].replace(/[+−]/g, '-').replace(/,/g, ''));
+            const diff = parseFloat(match[2].replace(/−/g, '-').replace(/\+/g, '').replace(/,/g, ''));
+            const pct = parseFloat(match[3].replace(/−/g, '-').replace(/\+/g, '').replace(/,/g, ''));
             if (!isNaN(price) && price > 0 && !isNaN(pct)) {
               return { currentPrice: price, priceDiff: diff, dailyChangePct: pct, isAdvancing: pct >= 0 };
             }
@@ -244,7 +244,7 @@ export function extractKiteLiveChartQuote() {
     const titleMatch = document.title.match(/₹?\s*([\d,]+(?:\.\d+)?)\s*\(([+\-−]?[\d,]+(?:\.\d+)?)%\)/);
     if (titleMatch) {
       const price = parseFloat(titleMatch[1].replace(/,/g, ''));
-      const pct = parseFloat(titleMatch[2].replace(/[+−]/g, '-').replace(/,/g, ''));
+      const pct = parseFloat(titleMatch[2].replace(/−/g, '-').replace(/\+/g, '').replace(/,/g, ''));
       if (!isNaN(price) && price > 0 && !isNaN(pct)) {
         return { currentPrice: price, dailyChangePct: pct, isAdvancing: pct >= 0 };
       }

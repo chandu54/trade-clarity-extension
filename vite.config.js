@@ -38,7 +38,7 @@ export default defineConfig({
   },
   build: {
     outDir: "../extension",
-    emptyOutDir: true, // Clear the extension folder before building
+    emptyOutDir: false, // Overwrite in place to prevent file-lock collision with Chrome unpacked extension
     chunkSizeWarningLimit: 1000,
     modulePreload: false, // Disable Vite module preload links to prevent Chrome extension cross-world resource mismatch warning
     rollupOptions: {

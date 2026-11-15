@@ -126,43 +126,71 @@ export function resetNseCalendarCache() {
   nseCalendarInFlight = null;
 }
 
+// Global cross-component cache for stock earnings dates & daysAway
+export const globalEarningsCache = new Map();
+
+export const isExtensionContextValid = () => {
+  try {
+    return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+  } catch {
+    return false;
+  }
+};
+
+export const isContextInvalidError = (err) => {
+  if (!err) return false;
+  const msg = err.message || String(err);
+  return (
+    msg.includes('Extension context invalidated') ||
+    msg.includes('context invalidated') ||
+    !isExtensionContextValid()
+  );
+};
+
 // Proxies third-party HTTP requests through background service worker to prevent CORS failures
 async function safeFetch(url, options = {}) {
   const isTest = (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') || (typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test');
-  const isExtension = typeof chrome !== 'undefined' && chrome.runtime?.sendMessage;
+  const isExtension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id) && typeof chrome.runtime?.sendMessage === 'function';
   const isContentScript = !isTest && typeof window !== 'undefined' && window.location.protocol !== 'chrome-extension:';
   const isNseCrossDomain = Boolean(url && (url.includes('nseindia.com') || url.includes('nseindia.in')));
 
   if (!isTest && isExtension && (isContentScript || isNseCrossDomain)) {
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
-      chrome.runtime.sendMessage(
-        {
-          action: 'PROXY_FETCH',
-          payload: {
-            url,
-            method: options.method || 'GET',
-            headers: options.headers || {},
-          },
-        },
-        (res) => {
-          if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-          if (!res) return reject(new Error('No response from background proxy'));
-          resolve({
-            ok: Boolean(res.ok),
-            status: res.status || (res.ok ? 200 : 500),
-            statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
-            text: async () => res.text || '',
-            json: async () => {
-              try {
-                return JSON.parse(res.text || '{}');
-              } catch {
-                return {};
-              }
+      if (!isExtensionContextValid()) {
+        return reject(new Error('Extension context invalidated'));
+      }
+      try {
+        chrome.runtime.sendMessage(
+          {
+            action: 'PROXY_FETCH',
+            payload: {
+              url,
+              method: options.method || 'GET',
+              headers: options.headers || {},
             },
-          });
-        }
-      );
+          },
+          (res) => {
+            if (chrome.runtime?.lastError) return reject(new Error(chrome.runtime.lastError.message));
+            if (!res) return reject(new Error('No response from background proxy'));
+            resolve({
+              ok: Boolean(res.ok),
+              status: res.status || (res.ok ? 200 : 500),
+              statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
+              text: async () => res.text || '',
+              json: async () => {
+                try {
+                  return JSON.parse(res.text || '{}');
+                } catch {
+                  return {};
+                }
+              },
+            });
+          }
+        );
+      } catch (sendErr) {
+        reject(sendErr);
+      }
     });
   }
   return fetch(url, options);
@@ -289,6 +317,9 @@ export function calculateDaysAway(dateVal) {
 export async function fetchNseEarningsDate(nseSymbol) {
   if (!nseSymbol) return null;
   const symbol = nseSymbol.replace(/\.(NS|BO)$/i, '').replace(/-EQ$/i, '').toUpperCase();
+  if (globalEarningsCache.has(symbol)) {
+    return globalEarningsCache.get(symbol);
+  }
 
   try {
     const calendar = await ensureNseCalendar();
@@ -322,9 +353,13 @@ export async function fetchNseEarningsDate(nseSymbol) {
     const d = entry.parsed;
     const dateStr = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
     const daysAway = calculateDaysAway(d);
-    return { dateStr, daysAway };
+    const res = { dateStr, daysAway };
+    globalEarningsCache.set(symbol, res);
+    return res;
   } catch (e) {
-    console.warn('[NSE Calendar] fetchNseEarningsDate error:', e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn('[NSE Calendar] fetchNseEarningsDate error:', e.message);
+    }
     return null;
   }
 }
@@ -431,7 +466,9 @@ export async function fetchNseQuarterlyResults(nseSymbol, country = 'IN') {
 
     return quarterlyHistory;
   } catch (e) {
-    console.warn('[NSE Results Fallback] Error fetching quarterly results for', symbol, ':', e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn('[NSE Results Fallback] Error fetching quarterly results for', symbol, ':', e.message);
+    }
     return [];
   }
 }
@@ -700,7 +737,9 @@ export async function fetchStockNews(symbol, country = 'US') {
       }
     }
   } catch (gErr) {
-    console.warn(`[stockAnalysisApi] Google RSS news fetch failed for ${symbol}:`, gErr.message);
+    if (!isContextInvalidError(gErr)) {
+      console.warn(`[stockAnalysisApi] Google RSS news fetch failed for ${symbol}:`, gErr.message);
+    }
   } finally {
     clearTimeout(gTimerId);
   }
@@ -736,7 +775,9 @@ export async function fetchStockNews(symbol, country = 'US') {
       });
     }
   } catch (e) {
-    console.warn(`[stockAnalysisApi] Yahoo news fetch failed for ${symbol}:`, e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn(`[stockAnalysisApi] Yahoo news fetch failed for ${symbol}:`, e.message);
+    }
   } finally {
     clearTimeout(timerId);
   }
@@ -830,11 +871,15 @@ export async function fetchStockSummary(symbol, country = 'US', forceRefresh = f
           }
         }
       } catch (nsErr) {
-        console.warn(`[stockAnalysisApi] Failed .NS fallback fetch for ${nsTicker}:`, nsErr.message);
+        if (!isContextInvalidError(nsErr)) {
+          console.warn(`[stockAnalysisApi] Failed .NS fallback fetch for ${nsTicker}:`, nsErr.message);
+        }
       }
     }
   } catch (e) {
-    console.warn(`[stockAnalysisApi] Failed quoteSummary fetch for ${ticker}:`, e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn(`[stockAnalysisApi] Failed quoteSummary fetch for ${ticker}:`, e.message);
+    }
   }
 
   const cleanSymbol = ticker.replace(/\.(NS|BO)$/, '').toUpperCase();
@@ -845,7 +890,9 @@ export async function fetchStockSummary(symbol, country = 'US', forceRefresh = f
   try {
     finalNews = await fetchStockNews(cleanSymbol, effectiveCountry);
   } catch (e) {
-    console.warn(`[stockAnalysisApi] Failed news fetch for ${cleanSymbol}:`, e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn(`[stockAnalysisApi] Failed news fetch for ${cleanSymbol}:`, e.message);
+    }
   }
 
   // 3. Fetch Chart Events (Dividends & Splits)
@@ -857,7 +904,9 @@ export async function fetchStockSummary(symbol, country = 'US', forceRefresh = f
       rawEvents = chartJson.chart?.result?.[0]?.events || {};
     }
   } catch (e) {
-    console.warn(`[stockAnalysisApi] Failed chart events fetch for ${ticker}:`, e.message);
+    if (!isContextInvalidError(e)) {
+      console.warn(`[stockAnalysisApi] Failed chart events fetch for ${ticker}:`, e.message);
+    }
   }
 
   // Map Summary Data
@@ -893,7 +942,9 @@ export async function fetchStockSummary(symbol, country = 'US', forceRefresh = f
         isEarningsEstimate = true; // NSE dates are official board meeting dates, not "estimates" per se, but mark for transparency
       }
     } catch (nseErr) {
-      console.warn('[NSE Fallback] Error fetching NSE earnings date for', symbol, ':', nseErr.message);
+      if (!isContextInvalidError(nseErr)) {
+        console.warn('[NSE Fallback] Error fetching NSE earnings date for', symbol, ':', nseErr.message);
+      }
     }
   }
 
@@ -1128,6 +1179,12 @@ export async function fetchStockSummary(symbol, country = 'US', forceRefresh = f
     splits: splitsList,
     newsFeed: finalNews.slice(0, 10)
   };
+
+  if (earningsDateStr || typeof earningsDaysAway === 'number') {
+    const eData = { earningsDate: earningsDateStr, earningsDaysAway };
+    globalEarningsCache.set(symbol, eData);
+    globalEarningsCache.set(cleanSymbol, eData);
+  }
 
   const hasRawData = !!rawSummary || (quarterlyHistory && quarterlyHistory.length > 0);
 

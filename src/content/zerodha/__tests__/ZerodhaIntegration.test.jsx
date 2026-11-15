@@ -5,7 +5,8 @@ import ZerodhaHeaderDock from '../ZerodhaHeaderDock';
 import ZerodhaWatchlistPanel from '../ZerodhaWatchlistPanel';
 import ZerodhaContextMenu from '../ZerodhaContextMenu';
 import ZerodhaIntegration from '../ZerodhaIntegration';
-import { extractKiteSymbol, switchKiteSymbol, resetNavigatedSymbol, isZerodhaChartWindow } from '../kiteSymbolNavigator';
+import { extractKiteSymbol, switchKiteSymbol, resetNavigatedSymbol, isZerodhaChartWindow, extractKiteLiveChartQuote } from '../kiteSymbolNavigator';
+import { globalEarningsCache } from '../../../utils/stockAnalysisApi';
 
 describe('kiteSymbolNavigator', () => {
   const originalLocation = window.location;
@@ -149,37 +150,39 @@ describe('ZerodhaHeaderDock', () => {
   });
 });
 
-describe('ZerodhaWatchlistPanel', () => {
-  const mockAppData = {
-    weeks: {
-      IN: {
-        '2026-11-08': {
-          stocks: {
-            SONACOMS: {
-              symbol: 'SONACOMS',
-              name: 'Sona BLW Precision',
-              sector: 'Auto Components',
-              currentPrice: 929.0,
-              dailyChangePct: 0.43,
-              flagColor: 'green',
-              tags: ['VCP'],
-              earningsDate: '2026-11-28',
-            },
-            ACUTAAS: {
-              symbol: 'ACUTAAS',
-              name: 'Acutaas Chemicals',
-              sector: 'Chemicals',
-              currentPrice: 3916.9,
-              dailyChangePct: 0.88,
-              flagColor: 'blue',
-              tags: ['IPO Base'],
-            },
+const mockAppData = {
+  weeks: {
+    IN: {
+      '2026-11-08': {
+        customOrder: ['SONACOMS', 'ACUTAAS'],
+        stocks: {
+          SONACOMS: {
+            symbol: 'SONACOMS',
+            name: 'Sona BLW Precision',
+            sector: 'Auto Components',
+            currentPrice: 929.0,
+            dailyChangePct: 0.43,
+            flagColor: 'green',
+            tags: ['VCP'],
+            earningsDate: '2026-11-28',
+          },
+          ACUTAAS: {
+            symbol: 'ACUTAAS',
+            name: 'Acutaas Chemicals',
+            sector: 'Chemicals',
+            currentPrice: 3916.9,
+            dailyChangePct: 0.88,
+            flagColor: 'blue',
+            tags: ['IPO Base'],
           },
         },
       },
     },
-    watchlists: ['Weekly Focus', 'IPO Momentum'],
-  };
+  },
+  watchlists: ['Weekly Focus', 'IPO Momentum'],
+};
+
+describe('ZerodhaWatchlistPanel', () => {
 
   it('renders watchlist panel, lists stocks, and handles selection', () => {
     const handleSelectStock = vi.fn();
@@ -296,7 +299,8 @@ describe('ZerodhaWatchlistPanel', () => {
     expect(handleMove).toHaveBeenCalledWith(
       'SONACOMS',
       expect.objectContaining({ grouping: 'sector', sector: 'Chemicals' }),
-      ['ACUTAAS', 'SONACOMS']
+      ['ACUTAAS', 'SONACOMS'],
+      '2026-11-08'
     );
   });
 
@@ -489,7 +493,7 @@ describe('ZerodhaWatchlistPanel', () => {
     expect(deleteBtn.getAttribute('title')).toContain('Remove SONACOMS from watchlist');
 
     fireEvent.click(deleteBtn);
-    expect(handleDeleteStock).toHaveBeenCalledWith('SONACOMS');
+    expect(handleDeleteStock).toHaveBeenCalledWith('SONACOMS', expect.anything(), expect.anything());
   });
 
   it('renders single-row column headers and compact tag icon with tooltip', () => {
@@ -831,7 +835,7 @@ describe('ZerodhaContextMenu component', () => {
     fireEvent.click(flagBtn);
 
     // Immediately applies the recent color (blue)
-    expect(handleUpdateStockFlag).toHaveBeenCalledWith('TRENT', 'blue');
+    expect(handleUpdateStockFlag).toHaveBeenCalledWith('TRENT', 'blue', '2026-11-08');
 
     // And opens the floating color palette popover
     const popover = container.querySelector('.tc-flag-palette-popover');
@@ -841,7 +845,7 @@ describe('ZerodhaContextMenu component', () => {
     const greenBtn = screen.getByTitle(/Set GREEN Flag/i);
     fireEvent.click(greenBtn);
 
-    expect(handleUpdateStockFlag).toHaveBeenCalledWith('TRENT', 'green');
+    expect(handleUpdateStockFlag).toHaveBeenCalledWith('TRENT', 'green', '2026-11-08');
     expect(localStorage.getItem('tc_recent_flag_color')).toBe('green');
   });
 
@@ -887,9 +891,519 @@ describe('ZerodhaContextMenu component', () => {
     expect(screen.getByText('RELIANCE')).toBeDefined();
     expect(screen.getByText(/Active in Kite/i)).toBeDefined();
 
-    // Clicking + Add calls onAddStock with RELIANCE
+    // Clicking + Add calls onAddStock with RELIANCE and active watchlist
     const addBtn = screen.getByRole('button', { name: /\+ Add/i });
     fireEvent.click(addBtn);
-    expect(handleAdd).toHaveBeenCalledWith('RELIANCE');
+    expect(handleAdd).toHaveBeenCalledWith('RELIANCE', 'ALL');
+  });
+
+  it('tags a stock to a watchlist for the specific active week on right-click context menu action', async () => {
+    localStorage.clear();
+    const testAppData = {
+      weeks: {
+        IN: {
+          '2026-10-18': {
+            displayName: 'Week of 2026-10-18',
+            stocks: {
+              TRENT: { symbol: 'TRENT', sector: 'Retail', watchlists: [] },
+            },
+          },
+          '2026-11-08': {
+            displayName: 'Week of 2026-11-08',
+            stocks: {
+              TRENT: { symbol: 'TRENT', sector: 'Retail', watchlists: [] },
+            },
+          },
+        },
+      },
+      watchlists: [
+        { id: 'wl_default', name: 'Default Watchlist' },
+        { id: 'wl_momentum', name: 'Momentum Breakouts' },
+      ],
+    };
+    localStorage.setItem('trading_app_data', JSON.stringify(testAppData));
+    localStorage.setItem('tc_zerodha_selected_date', '2026-11-14'); // Saturday of 2026-11-08 week
+
+    delete window.location;
+    window.location = new URL('https://kite.zerodha.com/markets/ext/chart/web/tvc/NSE/TRENT/1199105');
+
+    const { container } = render(<ZerodhaIntegration />);
+
+    // Stock row for TRENT in the active week
+    const row = container.querySelector('#tc-stock-row-TRENT');
+    expect(row).toBeDefined();
+
+    // Right-click on TRENT row to open context menu
+    fireEvent.contextMenu(row);
+
+    // Hover or click Watchlists row to open watchlist submenu
+    const wlMenuItem = screen.getByText('Watchlists').closest('.tc-context-menu-container > div');
+    fireEvent.click(wlMenuItem);
+
+    expect(screen.getByText('Assign Watchlist')).toBeDefined();
+    const submenu = container.querySelector('.tc-context-submenu');
+    expect(submenu).toBeDefined();
+    const defaultWlOption = Array.from(submenu.querySelectorAll('span')).find(
+      (el) => el.textContent === 'Default Watchlist'
+    );
+    expect(defaultWlOption).toBeDefined();
+
+    // Click Default Watchlist to assign it
+    fireEvent.click(defaultWlOption);
+
+    // Storage is updated with the stock tagged specifically in 2026-11-08
+    const saved = JSON.parse(localStorage.getItem('trading_app_data'));
+    expect(saved.weeks.IN['2026-11-08'].stocks.TRENT.watchlists).toContain('wl_default');
+
+    // Historical week 2026-10-18 remains unchanged
+    expect(saved.weeks.IN['2026-10-18'].stocks.TRENT.watchlists).toEqual([]);
+  });
+
+  it('permanently deletes stock from week and customOrder when in ALL mode and switches active symbol', () => {
+    localStorage.setItem('trading_app_data', JSON.stringify(mockAppData));
+    localStorage.setItem('tc_zerodha_selected_date', '2026-11-08');
+    delete window.location;
+    window.location = new URL('https://kite.zerodha.com/markets/ext/chart/web/tvc/NSE/SONACOMS/1199105');
+
+    render(<ZerodhaIntegration />);
+
+    // SONACOMS is active initially
+    expect(document.getElementById('tc-stock-row-SONACOMS')).toBeDefined();
+
+    // Trigger delete key on SONACOMS
+    fireEvent.keyDown(window, { key: 'Delete' });
+
+    // SONACOMS should be deleted and saved to storage
+    const saved = JSON.parse(localStorage.getItem('trading_app_data'));
+    expect(saved.weeks.IN['2026-11-08'].stocks.SONACOMS).toBeUndefined();
+    expect(saved.weeks.IN['2026-11-08'].customOrder).not.toContain('SONACOMS');
+  });
+
+  it('removes stock only from specific custom watchlist when it also belongs to other watchlists', () => {
+    // Setup mock data where SONACOMS has multiple watchlists: 'wl_ipo' and 'wl_custom'
+    const dataWithWl = {
+      ...mockAppData,
+      weeks: {
+        IN: {
+          '2026-11-08': {
+            ...mockAppData.weeks.IN['2026-11-08'],
+            stocks: {
+              ...mockAppData.weeks.IN['2026-11-08'].stocks,
+              SONACOMS: {
+                ...mockAppData.weeks.IN['2026-11-08'].stocks.SONACOMS,
+                watchlists: ['wl_ipo', 'wl_custom'],
+              },
+            },
+          },
+        },
+      },
+      watchlists: [
+        { id: 'wl_ipo', name: 'IPO Watchlist' },
+        { id: 'wl_custom', name: 'Custom Watchlist' },
+      ],
+    };
+    localStorage.setItem('trading_app_data', JSON.stringify(dataWithWl));
+    localStorage.setItem('tc_zerodha_selected_date', '2026-11-08');
+    delete window.location;
+    window.location = new URL('https://kite.zerodha.com/markets/ext/chart/web/tvc/NSE/SONACOMS/1199105');
+
+    render(<ZerodhaIntegration />);
+
+    // Switch watchlist dropdown to 'wl_ipo'
+    const select = screen.getByDisplayValue('All Stocks');
+    fireEvent.change(select, { target: { value: 'wl_ipo' } });
+
+    // Hover delete button on SONACOMS row
+    const sonaRow = document.getElementById('tc-stock-row-SONACOMS');
+    expect(sonaRow).toBeDefined();
+    const deleteBtn = sonaRow.querySelector('.tc-stock-delete-btn');
+    expect(deleteBtn).toBeDefined();
+
+    fireEvent.click(deleteBtn);
+
+    // Verify SONACOMS was removed from wl_ipo while retained in wl_custom
+    const saved = JSON.parse(localStorage.getItem('trading_app_data'));
+    expect(saved.weeks.IN['2026-11-08'].stocks.SONACOMS).toBeDefined();
+    expect(saved.weeks.IN['2026-11-08'].stocks.SONACOMS.watchlists).toEqual(['wl_custom']);
+  });
+
+  it('permanently deletes stock when deleting from Default Watchlist or when it has no other watchlists', () => {
+    const dataWithWl = {
+      ...mockAppData,
+      weeks: {
+        IN: {
+          '2026-11-08': {
+            ...mockAppData.weeks.IN['2026-11-08'],
+            stocks: {
+              ...mockAppData.weeks.IN['2026-11-08'].stocks,
+              SONACOMS: {
+                ...mockAppData.weeks.IN['2026-11-08'].stocks.SONACOMS,
+                watchlists: ['wl_default'],
+              },
+            },
+          },
+        },
+      },
+      watchlists: [
+        { id: 'wl_default', name: 'Default Watchlist' },
+      ],
+    };
+    localStorage.setItem('trading_app_data', JSON.stringify(dataWithWl));
+    localStorage.setItem('tc_zerodha_selected_date', '2026-11-08');
+    delete window.location;
+    window.location = new URL('https://kite.zerodha.com/markets/ext/chart/web/tvc/NSE/SONACOMS/1199105');
+
+    render(<ZerodhaIntegration />);
+
+    // Switch watchlist dropdown to 'wl_default'
+    const select = screen.getByDisplayValue('All Stocks');
+    fireEvent.change(select, { target: { value: 'wl_default' } });
+
+    // Hover delete button on SONACOMS row
+    const sonaRow = document.getElementById('tc-stock-row-SONACOMS');
+    expect(sonaRow).toBeDefined();
+    const deleteBtn = sonaRow.querySelector('.tc-stock-delete-btn');
+    expect(deleteBtn).toBeDefined();
+
+    fireEvent.click(deleteBtn);
+
+    // Verify SONACOMS was completely deleted from stocks map and customOrder
+    const saved = JSON.parse(localStorage.getItem('trading_app_data'));
+    expect(saved.weeks.IN['2026-11-08'].stocks.SONACOMS).toBeUndefined();
+  });
+
+  it('displays Delete Stock in context menu for ALL and Remove from Watchlist for specific watchlist', () => {
+    const { rerender } = render(
+      <ZerodhaContextMenu
+        isOpen={true}
+        x={100}
+        y={100}
+        stock={mockStock}
+        selectedWatchlist="ALL"
+        onDeleteStock={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Delete Stock')).toBeDefined();
+
+    rerender(
+      <ZerodhaContextMenu
+        isOpen={true}
+        x={100}
+        y={100}
+        stock={mockStock}
+        selectedWatchlist="wl_default"
+        onDeleteStock={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Remove from Watchlist')).toBeDefined();
+  });
+
+  it('renders a + button to create a new watchlist and calls onCreateWatchlist', () => {
+    const handleCreateWl = vi.fn();
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('Breakout Watchlist');
+    const panelData = {
+      weeks: { IN: {} },
+      watchlists: [],
+    };
+
+    render(
+      <ZerodhaWatchlistPanel
+        appData={panelData}
+        region="IN"
+        selectedWatchlist="ALL"
+        onCreateWatchlist={handleCreateWl}
+      />
+    );
+
+    const addWlBtn = screen.getByTitle('Create New Watchlist');
+    expect(addWlBtn).toBeDefined();
+
+    fireEvent.click(addWlBtn);
+    expect(promptSpy).toHaveBeenCalledWith('Enter new watchlist name:');
+    expect(handleCreateWl).toHaveBeenCalledWith('Breakout Watchlist');
+
+    promptSpy.mockRestore();
+  });
+
+  it('closes context menu when selecting a tag, watchlist, or custom sector', () => {
+    const handleClose = vi.fn();
+    const handleToggleWl = vi.fn();
+    const handleSelectSec = vi.fn();
+    const handleToggleTag = vi.fn();
+
+    const { rerender } = render(
+      <ZerodhaContextMenu
+        isOpen={true}
+        x={100}
+        y={100}
+        stock={mockStock}
+        initialSubmenu="watchlist"
+        watchlists={[{ id: 'wl_breakout', name: 'Breakout' }]}
+        availableSectors={['Finance']}
+        availableTags={['Swing']}
+        onClose={handleClose}
+        onToggleWatchlist={handleToggleWl}
+        onSelectSector={handleSelectSec}
+        onToggleTag={handleToggleTag}
+      />
+    );
+
+    // Clicking watchlist item toggles and closes context menu
+    const wlItem = screen.getByText('Breakout');
+    fireEvent.click(wlItem);
+    expect(handleToggleWl).toHaveBeenCalledWith('wl_breakout');
+    expect(handleClose).toHaveBeenCalled();
+
+    // Rerender with sector submenu and submit custom sector with + Add button
+    handleClose.mockClear();
+    rerender(
+      <ZerodhaContextMenu
+        isOpen={true}
+        x={100}
+        y={100}
+        stock={mockStock}
+        initialSubmenu="sector"
+        watchlists={[{ id: 'wl_breakout', name: 'Breakout' }]}
+        availableSectors={['Finance']}
+        availableTags={['Swing']}
+        onClose={handleClose}
+        onToggleWatchlist={handleToggleWl}
+        onSelectSector={handleSelectSec}
+        onToggleTag={handleToggleTag}
+      />
+    );
+
+    const sectorInput = screen.getByPlaceholderText('+ Add custom sector...');
+    fireEvent.change(sectorInput, { target: { value: 'Defence' } });
+    const addSecBtn = screen.getByRole('button', { name: /\+ Add/i });
+    fireEvent.click(addSecBtn);
+
+    expect(handleSelectSec).toHaveBeenCalledWith('Defence');
+    expect(handleClose).toHaveBeenCalled();
+  });
+
+  it('extractKiteLiveChartQuote parses positive percentage changes without converting to negative', () => {
+    // Create mock DOM element matching TradingView legend with positive price change
+    const legend = document.createElement('div');
+    legend.className = 'valuesWrapper';
+    legend.textContent = 'C 291.50 +0.25 (+0.09%)';
+    document.body.appendChild(legend);
+
+    const quote = extractKiteLiveChartQuote();
+    expect(quote).not.toBeNull();
+    expect(quote.currentPrice).toBe(291.5);
+    expect(quote.dailyChangePct).toBe(0.09);
+    expect(quote.isAdvancing).toBe(true);
+
+    legend.remove();
+  });
+
+  it('renders MovingAverageRibbon in ZerodhaHeaderDock with MA label and horizontal styled badges', () => {
+    const mockStockDataWithMA = {
+      symbol: 'FSL',
+      currentPrice: 291.50,
+      dailyChangePct: 0.09,
+      params: {
+        adr: '4.0%',
+        liquidity: '42.07Cr',
+        rs: 'RS 🔥',
+        movingAverages: 'Above all MAs (5, 10, 21, 50, 200 SMA)',
+      },
+    };
+
+    render(
+      <ZerodhaHeaderDock
+        symbol="FSL"
+        stockData={mockStockDataWithMA}
+        currentPrice={291.50}
+        dailyChangePct={0.09}
+      />
+    );
+
+    expect(screen.getByText('MA')).toBeDefined();
+    expect(screen.getByText('5')).toBeDefined();
+    expect(screen.getByText('10')).toBeDefined();
+    expect(screen.getByText('21')).toBeDefined();
+    expect(screen.getByText('50')).toBeDefined();
+    expect(screen.getByText('200')).toBeDefined();
+  });
+
+  it('renders date input with dark colorScheme and auto-closes flag palette after delay', () => {
+    vi.useFakeTimers();
+
+    const handleUpdateFlag = vi.fn();
+
+    const { container } = render(
+      <ZerodhaWatchlistPanel
+        appData={mockAppData}
+        region="IN"
+        activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
+        selectedWatchlist="ALL"
+        onUpdateStockFlag={handleUpdateFlag}
+        onSelectStock={vi.fn()}
+      />
+    );
+
+    // 1. Verify date input has dark colorScheme and custom class
+    const dateInput = container.querySelector('.tc-zerodha-date-input');
+    expect(dateInput).not.toBeNull();
+    expect(dateInput.style.colorScheme).toBe('dark');
+
+    // 2. Click flag trigger button on stock row
+    const flagBtn = container.querySelector('.tc-flag-trigger-btn');
+    expect(flagBtn).not.toBeNull();
+    fireEvent.click(flagBtn);
+
+    // Flag palette popover should be open
+    expect(container.querySelector('.tc-flag-palette-popover')).not.toBeNull();
+
+    // Fast-forward 2600ms inside act to flush state update
+    act(() => {
+      vi.advanceTimersByTime(2600);
+    });
+
+    // Popover should automatically close
+    expect(container.querySelector('.tc-flag-palette-popover')).toBeNull();
+
+    vi.useRealTimers();
+  });
+
+  it('renders earnings badge in watchlist ONLY when earnings is within 5 days, and renders header dock earnings irrespective of date', () => {
+    const nearDate = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
+    const farDate = new Date(Date.now() + 25 * 86400000).toISOString().split('T')[0];
+
+    const testAppData = {
+      weeks: {
+        IN: {
+          '2026-11-08': {
+            customOrder: ['BLSPOLY', 'RELIANCE'],
+            stocks: {
+              BLSPOLY: {
+                symbol: 'BLSPOLY',
+                name: 'BLS Polymers',
+                sector: 'Chemicals',
+                currentPrice: 269.30,
+                dailyChangePct: 14.72,
+                earningsDate: nearDate,
+              },
+              RELIANCE: {
+                symbol: 'RELIANCE',
+                name: 'Reliance Industries',
+                sector: 'Energy',
+                currentPrice: 2500.0,
+                dailyChangePct: 1.2,
+                earningsDate: farDate,
+              },
+            },
+          },
+        },
+      },
+    };
+
+    const { container } = render(
+      <ZerodhaWatchlistPanel
+        appData={testAppData}
+        region="IN"
+        activeSymbol="BLSPOLY"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
+        selectedWatchlist="ALL"
+      />
+    );
+
+    // BLSPOLY (3 days away) must show the imminent earnings badge
+    const blsRow = container.querySelector('#tc-stock-row-BLSPOLY');
+    expect(blsRow).not.toBeNull();
+    const blsBadge = blsRow.querySelector('.imminent-earnings-sidebar-badge');
+    expect(blsBadge).not.toBeNull();
+    expect(blsBadge.textContent).toBe('3d');
+
+    // RELIANCE (25 days away) must NOT show imminent earnings badge in watchlist
+    const relRow = container.querySelector('#tc-stock-row-RELIANCE');
+    expect(relRow).not.toBeNull();
+    const relBadge = relRow.querySelector('.imminent-earnings-sidebar-badge');
+    expect(relBadge).toBeNull();
+  });
+
+  it('renders earnings pill in header dock for far future earnings dates (> 5d)', () => {
+    const farFutureDate = new Date(Date.now() + 25 * 86400000);
+    const dateStr = farFutureDate.toISOString().split('T')[0];
+    const monthDay = farFutureDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+    const { container } = render(
+      <ZerodhaHeaderDock
+        symbol="RELIANCE"
+        stockData={{ symbol: 'RELIANCE', earningsDate: dateStr }}
+        currentPrice={2500.0}
+        dailyChangePct={1.2}
+      />
+    );
+
+    const dock = container.querySelector('.tc-zerodha-header-dock');
+    expect(dock).not.toBeNull();
+    expect(screen.getByText('📅')).toBeDefined();
+    expect(screen.getByText(monthDay)).toBeDefined();
+    expect(screen.getByText(/\(25d\)/)).toBeDefined();
+  });
+
+  it('preserves earnings pill in header dock across price and live quote updates without vanishing', () => {
+    const nearDate = new Date(Date.now() + 3 * 86400000);
+    const dateStr = nearDate.toISOString().split('T')[0];
+    const monthDay = nearDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+    const { rerender } = render(
+      <ZerodhaHeaderDock
+        symbol="BLSPOLY"
+        stockData={{ symbol: 'BLSPOLY', earningsDate: dateStr, earningsDaysAway: 3 }}
+        currentPrice={269.30}
+        dailyChangePct={14.72}
+      />
+    );
+
+    // Initial render shows lightning bolt and countdown
+    expect(screen.getByText('⚡')).toBeDefined();
+    expect(screen.getByText(monthDay)).toBeDefined();
+    expect(screen.getByText('(3d)')).toBeDefined();
+
+    // Simulate rapid live quote ticks (price update every few seconds)
+    rerender(
+      <ZerodhaHeaderDock
+        symbol="BLSPOLY"
+        stockData={{ symbol: 'BLSPOLY', earningsDate: dateStr, earningsDaysAway: 3 }}
+        currentPrice={271.50}
+        dailyChangePct={15.54}
+      />
+    );
+
+    // Earnings pill MUST remain continuously visible without disappearing or resetting
+    expect(screen.getByText('⚡')).toBeDefined();
+    expect(screen.getByText(monthDay)).toBeDefined();
+    expect(screen.getByText('(3d)')).toBeDefined();
+  });
+
+  it('reads earnings from globalEarningsCache immediately with zero delay', () => {
+    globalEarningsCache.set('PARASHLTH', {
+      earningsDate: 'Nov 20, 2026',
+      earningsDaysAway: 5,
+    });
+
+    render(
+      <ZerodhaHeaderDock
+        symbol="PARASHLTH"
+        stockData={{ symbol: 'PARASHLTH' }}
+        currentPrice={450.0}
+        dailyChangePct={2.5}
+      />
+    );
+
+    // Instant render from global cache
+    expect(screen.getByText('⚡')).toBeDefined();
+    expect(screen.getByText('(5d)')).toBeDefined();
   });
 });

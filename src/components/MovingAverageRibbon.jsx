@@ -27,12 +27,35 @@ export function MovingAverageRibbon({ value, variant = 'full', showLabel = false
     }
   }
 
+  const isCompact = variant === 'compact';
+
   return (
-    <div className={`ma-ribbon-v2 ${variant === 'compact' ? 'compact-ribbon' : ''}`} title={value}>
+    <div
+      className={`ma-ribbon-v2 ${isCompact ? 'compact-ribbon' : ''}`}
+      title={value}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: isCompact ? '3px' : '4px',
+        verticalAlign: 'middle',
+      }}
+    >
       {showLabel && (
-        <span className={variant === 'compact' ? 'ma-label-compact' : 'ma-label-full'}>
-          {variant === 'compact' ? 'MA' : 'Moving Averages'}
-          <span className="ma-label-colon">:</span>
+        <span
+          className={isCompact ? 'ma-label-compact' : 'ma-label-full'}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            fontSize: isCompact ? '9px' : '10px',
+            fontWeight: 800,
+            fontFamily: "'JetBrains Mono', monospace, sans-serif",
+            color: '#94a3b8',
+            marginRight: isCompact ? '4px' : '6px',
+            userSelect: 'none',
+          }}
+        >
+          {isCompact ? 'MA' : 'Moving Averages'}
+          <span className="ma-label-colon" style={{ fontWeight: 800, opacity: 0.85, marginLeft: '1px' }}>:</span>
         </span>
       )}
       {mas.map((ma) => {
@@ -40,8 +63,25 @@ export function MovingAverageRibbon({ value, variant = 'full', showLabel = false
         return (
           <div
             key={ma}
-            className={`ma-badge-v2 ${isAbove ? 'above' : 'below'} ${variant === 'compact' ? 'compact-badge' : ''}`}
+            className={`ma-badge-v2 ${isAbove ? 'above' : 'below'} ${isCompact ? 'compact-badge' : ''}`}
             title={`Price is ${isAbove ? "ABOVE" : "BELOW"} the ${ma} MA`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: isCompact ? '20px' : '26px',
+              height: isCompact ? '16px' : '20px',
+              fontSize: isCompact ? '9px' : '10px',
+              fontWeight: 800,
+              fontFamily: "'JetBrains Mono', monospace, sans-serif",
+              borderRadius: '3px',
+              border: isAbove ? '1.2px solid #10b981' : '1.2px solid #ef4444',
+              color: isAbove ? '#10b981' : '#ef4444',
+              background: isAbove ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+              boxSizing: 'border-box',
+              lineHeight: '1',
+              userSelect: 'none',
+            }}
           >
             {ma}
           </div>

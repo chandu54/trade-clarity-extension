@@ -66,18 +66,18 @@ describe('Stock Metrics Hydration & Deep Merging', () => {
 
                 isSyncingFromStorageRef.current = true;
 
-                const mergedWeeks = { ...currentData.weeks };
+                const mergedWeeks = { ...(currentData.weeks || {}) };
                 if (newData.weeks) {
                   Object.keys(newData.weeks).forEach((cKey) => {
-                    mergedWeeks[cKey] = { ...(mergedWeeks[cKey] || {}) };
+                    mergedWeeks[cKey] = { ...(newData.weeks[cKey] || {}) };
                     Object.keys(newData.weeks[cKey]).forEach((wKey) => {
-                      const currWeek = mergedWeeks[cKey][wKey] || { stocks: {} };
+                      const currWeek = currentData.weeks?.[cKey]?.[wKey] || { stocks: {} };
                       const newWeek = newData.weeks[cKey][wKey] || { stocks: {} };
-                      const mergedStocks = { ...(currWeek.stocks || {}) };
+                      const mergedStocks = {};
 
                       if (newWeek.stocks) {
                         Object.keys(newWeek.stocks).forEach((sKey) => {
-                          const currStock = mergedStocks[sKey] || {};
+                          const currStock = currWeek.stocks?.[sKey] || {};
                           const newStock = newWeek.stocks[sKey] || {};
                           mergedStocks[sKey] = {
                             ...currStock,
@@ -154,5 +154,27 @@ describe('Stock Metrics Hydration & Deep Merging', () => {
       'us.liquidity': '$2.5B',
       'movingAverages': 'Above 50 MA'
     });
+
+    // Simulate deleting AAPL in another tab (e.g. Zerodha Watchlist panel)
+    const dataWithDeletedStock = {
+      weeks: {
+        US: {
+          '2026-07-19': {
+            stocks: {}
+          }
+        }
+      }
+    };
+
+    act(() => {
+      storageChangeListener(
+        { trading_app_data: { newValue: dataWithDeletedStock } },
+        'local'
+      );
+    });
+
+    // AAPL must be completely removed from state, NOT resurrected by stale in-memory state
+    expect(latestDataState.weeks.US['2026-07-19'].stocks.AAPL).toBeUndefined();
+    expect(Object.keys(latestDataState.weeks.US['2026-07-19'].stocks)).toHaveLength(0);
   });
 });

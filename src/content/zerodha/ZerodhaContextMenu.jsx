@@ -17,7 +17,10 @@ export default function ZerodhaContextMenu({
   availableSectors = [],
   watchlists = [],
   availableTags = [],
+  selectedWatchlist = 'ALL',
+  weekKey = null,
   onClose,
+  onCreateWatchlist,
   onToggleWatchlist,
   onSelectSector,
   onSelectFlagColor,
@@ -34,6 +37,7 @@ export default function ZerodhaContextMenu({
   const hoverTimeoutRef = useRef(null);
   const [activeSubmenu, setActiveSubmenu] = useState(initialSubmenu); // 'watchlist' | 'sector' | 'flag' | 'tags' | null
   const [customSectorInput, setCustomSectorInput] = useState('');
+  const [customWatchlistInput, setCustomWatchlistInput] = useState('');
   const [pos, setPos] = useState({ top: y, left: x });
 
   const clearHoverTimeout = () => {
@@ -156,7 +160,8 @@ export default function ZerodhaContextMenu({
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         e.stopPropagation();
-        if (onDeleteStock) onDeleteStock();
+        if (onDeleteStock) onDeleteStock(stock?.symbol, weekKey, selectedWatchlist);
+        if (onClose) onClose();
       }
     };
 
@@ -166,7 +171,7 @@ export default function ZerodhaContextMenu({
       window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [isOpen, onClose, onToggleTradable, onCopySymbol, onEditStock, onDeleteStock]);
+  }, [isOpen, onClose, onToggleTradable, onCopySymbol, onEditStock, onDeleteStock, stock, weekKey, selectedWatchlist]);
 
   if (!isOpen || !stock) return null;
 
@@ -525,6 +530,7 @@ export default function ZerodhaContextMenu({
                     onClick={(e) => {
                       e.stopPropagation();
                       if (onToggleWatchlist) onToggleWatchlist(wlId);
+                      onClose();
                     }}
                     style={{
                       padding: '4px 10px',
@@ -543,6 +549,64 @@ export default function ZerodhaContextMenu({
                   </div>
                 );
               })
+            )}
+
+            {/* Custom Watchlist Inline Adder */}
+            {onCreateWatchlist && (
+              <div style={{ padding: '6px 8px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', marginTop: '4px', display: 'flex', gap: '4px' }}>
+                <input
+                  type="text"
+                  placeholder="+ Add new watchlist..."
+                  value={customWatchlistInput}
+                  onChange={(e) => setCustomWatchlistInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && customWatchlistInput.trim()) {
+                      onCreateWatchlist(customWatchlistInput.trim(), stock.symbol);
+                      setCustomWatchlistInput('');
+                      onClose();
+                    } else if (e.key === 'Escape') {
+                      onClose();
+                    }
+                  }}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    boxSizing: 'border-box',
+                    background: '#0f172a',
+                    border: '1px solid rgba(56, 189, 248, 0.3)',
+                    borderRadius: '4px',
+                    color: '#f8fafc',
+                    fontSize: '11px',
+                    padding: '3px 6px',
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (customWatchlistInput.trim()) {
+                      onCreateWatchlist(customWatchlistInput.trim(), stock.symbol);
+                      setCustomWatchlistInput('');
+                      onClose();
+                    }
+                  }}
+                  style={{
+                    background: '#38bdf8',
+                    color: '#0f172a',
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '2px 7px',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  + Add
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -673,7 +737,7 @@ export default function ZerodhaContextMenu({
             })}
 
             {/* Custom Sector Inline Input */}
-            <div style={{ padding: '6px 8px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', marginTop: '4px' }}>
+            <div style={{ padding: '6px 8px', borderTop: '1px solid rgba(255, 255, 255, 0.08)', marginTop: '4px', display: 'flex', gap: '4px' }}>
               <input
                 type="text"
                 placeholder="+ Add custom sector..."
@@ -690,17 +754,42 @@ export default function ZerodhaContextMenu({
                   }
                 }}
                 style={{
-                  width: '100%',
+                  flex: 1,
+                  minWidth: 0,
                   boxSizing: 'border-box',
                   background: '#0f172a',
                   border: '1px solid rgba(56, 189, 248, 0.3)',
                   borderRadius: '4px',
                   color: '#f8fafc',
                   fontSize: '11px',
-                  padding: '4px 6px',
+                  padding: '3px 6px',
                   outline: 'none',
                 }}
               />
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (customSectorInput.trim()) {
+                    if (onSelectSector) onSelectSector(customSectorInput.trim());
+                    setCustomSectorInput('');
+                    onClose();
+                  }
+                }}
+                style={{
+                  background: '#38bdf8',
+                  color: '#0f172a',
+                  border: 'none',
+                  borderRadius: '4px',
+                  padding: '2px 7px',
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                + Add
+              </button>
             </div>
           </div>
         )}
@@ -774,6 +863,7 @@ export default function ZerodhaContextMenu({
                     onClick={(e) => {
                       e.stopPropagation();
                       if (onToggleTag) onToggleTag(tg);
+                      onClose();
                     }}
                     style={{
                       padding: '4px 10px',
@@ -890,7 +980,7 @@ export default function ZerodhaContextMenu({
           <div style={{ height: '1px', background: 'rgba(255, 255, 255, 0.08)', margin: '4px 0' }} />
           <div
             onClick={() => {
-              onDeleteStock();
+              if (onDeleteStock) onDeleteStock(stock?.symbol, weekKey, selectedWatchlist);
               onClose();
             }}
             style={{
@@ -913,7 +1003,7 @@ export default function ZerodhaContextMenu({
                 <polyline points="3 6 5 6 21 6" />
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
               </svg>
-              <span>Remove from Watchlist</span>
+              <span>{selectedWatchlist && selectedWatchlist !== 'ALL' ? 'Remove from Watchlist' : 'Delete Stock'}</span>
             </div>
             <kbd style={{ fontSize: '10px', color: '#f87171', background: 'rgba(239, 68, 68, 0.1)', padding: '1px 4px', borderRadius: '3px' }}>
               Del

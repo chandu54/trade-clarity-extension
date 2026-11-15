@@ -170,18 +170,18 @@ function AppContent() {
 
             isSyncingFromStorageRef.current = true;
 
-            const mergedWeeks = { ...currentData.weeks };
+            const mergedWeeks = { ...(currentData.weeks || {}) };
             if (newData.weeks) {
               Object.keys(newData.weeks).forEach((cKey) => {
-                mergedWeeks[cKey] = { ...(mergedWeeks[cKey] || {}) };
+                mergedWeeks[cKey] = { ...(newData.weeks[cKey] || {}) };
                 Object.keys(newData.weeks[cKey]).forEach((wKey) => {
-                  const currWeek = mergedWeeks[cKey][wKey] || { stocks: {} };
+                  const currWeek = currentData.weeks?.[cKey]?.[wKey] || { stocks: {} };
                   const newWeek = newData.weeks[cKey][wKey] || { stocks: {} };
-                  const mergedStocks = { ...(currWeek.stocks || {}) };
+                  const mergedStocks = {};
 
                   if (newWeek.stocks) {
                     Object.keys(newWeek.stocks).forEach((sKey) => {
-                      const currStock = mergedStocks[sKey] || {};
+                      const currStock = currWeek.stocks?.[sKey] || {};
                       const newStock = newWeek.stocks[sKey] || {};
                       mergedStocks[sKey] = {
                         ...currStock,

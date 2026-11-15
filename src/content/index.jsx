@@ -39,16 +39,8 @@ function injectWidget() {
     return;
   }
 
-  // Inject styles into light DOM document head for portal elements (like Top Header Dock) and Side-by-Side Docking
-  if (isZerodha && !document.getElementById('tc-content-style')) {
-    const lightStyle = document.createElement('link');
-    lightStyle.id = 'tc-content-style';
-    lightStyle.rel = 'stylesheet';
-    if (typeof chrome !== 'undefined' && chrome.runtime?.getURL) {
-      lightStyle.href = chrome.runtime.getURL('content.css');
-    }
-    document.head.appendChild(lightStyle);
-
+  // Inject side-by-side docking layout styles into light DOM document head (scoped strictly to layout containers)
+  if (isZerodha && !document.getElementById('tc-zerodha-layout-style')) {
     // Side-by-side dock layout style: shrinks Kite's body and chart canvas so TradeClarity sits side-by-side
     const initialWidth = localStorage.getItem('tc_zerodha_panel_width') || '320';
     const layoutStyle = document.createElement('style');
@@ -59,6 +51,10 @@ function injectWidget() {
       }
       html {
         overflow-x: hidden !important;
+      }
+      /* Prevent any border or styling leakage to Kite's native header */
+      header, .header {
+        border-bottom: none !important;
       }
       html.tc-dock-active body {
         margin-right: var(--tc-dock-width, 320px) !important;

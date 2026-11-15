@@ -1,4 +1,11 @@
-import { fetchNseEarningsDate, globalFundamentalsCache } from './stockAnalysisApi.js';
+import {
+  fetchNseEarningsDate,
+  globalFundamentalsCache,
+  globalEarningsCache,
+  calculateDaysAway,
+  isExtensionContextValid,
+  isContextInvalidError,
+} from './stockAnalysisApi.js';
 
 // LRU Cache implementation following Chrome Extension storage best practices
 export class LRUQuoteCache {
@@ -275,37 +282,44 @@ export async function safeFetch(url, options = {}) {
   const isTest = (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') || (typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test');
   const isContentScript = !isTest && typeof window !== 'undefined' && window.location.protocol !== 'chrome-extension:';
   if (isContentScript) {
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    if (typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id) && typeof chrome.runtime?.sendMessage === 'function') {
       return new Promise((resolve, reject) => {
         if (options.signal?.aborted) {
           return reject(new DOMException('Aborted', 'AbortError'));
         }
+        if (!isExtensionContextValid()) {
+          return reject(new Error('Extension context invalidated'));
+        }
 
-        chrome.runtime.sendMessage(
-          {
-            action: 'PROXY_FETCH',
-            payload: {
-              url,
-              method: options.method || 'GET',
-              headers: options.headers || {},
+        try {
+          chrome.runtime.sendMessage(
+            {
+              action: 'PROXY_FETCH',
+              payload: {
+                url,
+                method: options.method || 'GET',
+                headers: options.headers || {},
+              },
             },
-          },
-          (res) => {
-            if (chrome.runtime.lastError) {
-              return reject(new Error(chrome.runtime.lastError.message));
+            (res) => {
+              if (chrome.runtime?.lastError) {
+                return reject(new Error(chrome.runtime.lastError.message));
+              }
+              if (!res) {
+                return reject(new Error('No response from background proxy'));
+              }
+              resolve({
+                ok: Boolean(res.ok),
+                status: res.status || (res.ok ? 200 : 500),
+                statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
+                text: async () => res.text || '',
+                json: async () => JSON.parse(res.text || '{}'),
+              });
             }
-            if (!res) {
-              return reject(new Error('No response from background proxy'));
-            }
-            resolve({
-              ok: Boolean(res.ok),
-              status: res.status || (res.ok ? 200 : 500),
-              statusText: res.statusText || (res.ok ? 'OK' : 'Error'),
-              text: async () => res.text || '',
-              json: async () => JSON.parse(res.text || '{}'),
-            });
-          }
-        );
+          );
+        } catch (err) {
+          reject(err);
+        }
       });
     }
     // Prevent direct cross-origin fetch in content scripts which triggers browser CORS violation
@@ -324,7 +338,7 @@ export function extractPreviousClose(meta, rawBars, currentPrice = null) {
   // 1. Official regularMarketPreviousClose from Yahoo Finance meta
   // (Valid when present, positive, not corrupted by Yahoo post-market 0% bug, and not start-of-range)
   if (meta && typeof meta.regularMarketPreviousClose === 'number' && meta.regularMarketPreviousClose > 0) {
-    const isPostMarketEqual = curPx && Math.abs(meta.regularMarketPreviousClose - curPx) < 0.01;
+    const isPostMarketEqual = curPx && Math.abs(meta.regularMarketPreviousClose - curPx) < 0.01 && Array.isArray(rawBars) && rawBars.length >= 2;
     const isStartOfRange = startOfRange && Math.abs(meta.regularMarketPreviousClose - startOfRange) < 0.01 && (!meta.previousClose || meta.previousClose === startOfRange);
     if (!isPostMarketEqual && !isStartOfRange) {
       return meta.regularMarketPreviousClose;
@@ -336,22 +350,21 @@ export function extractPreviousClose(meta, rawBars, currentPrice = null) {
     const lastBar = rawBars[rawBars.length - 1];
     const prevBar = rawBars[rawBars.length - 2];
 
-    // If last bar's close matches current price (or meta.regularMarketPrice),
-    // then lastBar is TODAY'S live candle -> yesterday is the preceding bar!
-    // If last bar's close differs from current price,
-    // then today's candle is NOT in rawBars yet (lastBar IS yesterday's completed candle) -> lastBar is yesterday!
-    if (typeof curPx === 'number' && curPx > 0 && Math.abs(lastBar.close - curPx) < 0.01) {
-      const lastBarDateStr = new Date(lastBar.time * 1000).toDateString();
+    const lastBarDateStr = lastBar.time ? new Date(lastBar.time * 1000).toDateString() : '';
+    // Look backwards from the second-to-last bar for the most recent bar belonging to a previous calendar day
+    if (lastBarDateStr) {
       for (let i = rawBars.length - 2; i >= 0; i--) {
         const d = new Date(rawBars[i].time * 1000).toDateString();
         if (d !== lastBarDateStr && typeof rawBars[i].close === 'number' && rawBars[i].close > 0) {
           return rawBars[i].close;
         }
       }
-      return prevBar.close;
-    } else {
-      return lastBar.close;
     }
+    // If all bars share the same day (or date missing), previous bar is the preceding close
+    if (typeof prevBar.close === 'number' && prevBar.close > 0) {
+      return prevBar.close;
+    }
+    return lastBar.close;
   }
 
   // 3. Fallbacks
@@ -361,12 +374,12 @@ export function extractPreviousClose(meta, rawBars, currentPrice = null) {
     }
   }
 
-  if (Array.isArray(rawBars) && rawBars.length === 1) {
-    return rawBars[0].close;
-  }
-
   if (meta && typeof meta.chartPreviousClose === 'number' && meta.chartPreviousClose > 0) {
     return meta.chartPreviousClose;
+  }
+
+  if (Array.isArray(rawBars) && rawBars.length === 1) {
+    return rawBars[0].close;
   }
 
   return null;
@@ -686,7 +699,7 @@ export async function fetchStockQuotes(symbols, country, signal = null, forceRef
   // to leverage MV3 host permissions and completely avoid page CORS restrictions!
   const isTest = (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test') || (typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test');
   const isContentScript = !isTest && typeof window !== 'undefined' && window.location.protocol !== 'chrome-extension:';
-  if (isContentScript && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+  if (isContentScript && typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id) && typeof chrome.runtime?.sendMessage === 'function') {
     try {
       const chunkSize = 15;
       const chunks = [];
@@ -696,19 +709,30 @@ export async function fetchStockQuotes(symbols, country, signal = null, forceRef
 
       const allResults = [];
       for (const chunk of chunks) {
+        if (!isExtensionContextValid()) break;
         const response = await new Promise((resolve, reject) => {
-          chrome.runtime.sendMessage(
-            {
-              action: 'FETCH_STOCK_QUOTES',
-              payload: { symbols: chunk, country, forceRefresh },
-            },
-            (res) => {
-              if (chrome.runtime.lastError) {
-                return reject(new Error(chrome.runtime.lastError.message));
+          const timeout = setTimeout(() => {
+            reject(new Error('Quote fetch timed out from background service worker'));
+          }, 12000);
+
+          try {
+            chrome.runtime.sendMessage(
+              {
+                action: 'FETCH_STOCK_QUOTES',
+                payload: { symbols: chunk, country, forceRefresh },
+              },
+              (res) => {
+                clearTimeout(timeout);
+                if (chrome.runtime?.lastError) {
+                  return reject(new Error(chrome.runtime.lastError.message));
+                }
+                resolve(res);
               }
-              resolve(res);
-            }
-          );
+            );
+          } catch (sendErr) {
+            clearTimeout(timeout);
+            reject(sendErr);
+          }
         });
 
         if (response && response.success && Array.isArray(response.results)) {
@@ -730,7 +754,7 @@ export async function fetchStockQuotes(symbols, country, signal = null, forceRef
   try {
     const results = await fetchStockData(symbols, country, '5d', '1d', signal, forceRefresh, onBatch);
 
-    // Fallback enrichment: Check local fundamentals cache first, then query NSE Calendar if Indian stock
+    // Fallback enrichment: Check local fundamentals cache
     if (Array.isArray(results)) {
       results.forEach(r => {
         if (!r || r.earningsDate) return;
@@ -740,30 +764,35 @@ export async function fetchStockQuotes(symbols, country, signal = null, forceRef
         if (cached?.data?.catalysts?.earningsDate) {
           r.earningsDate = cached.data.catalysts.earningsDate;
           r.earningsDaysAway = cached.data.catalysts.earningsDaysAway;
+          const cleanSym = (r.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+          globalEarningsCache.set(cleanSym, { earningsDate: r.earningsDate, earningsDaysAway: r.earningsDaysAway });
         }
       });
 
+      // Enrich Indian stocks missing earningsDate via NSE Event Calendar (instant in-memory lookups)
       if (country === 'IN') {
-        const stillMissing = results.filter(r => r && !r.earningsDate);
-        if (stillMissing.length > 0) {
-          await Promise.all(stillMissing.map(async (r) => {
+        await Promise.all(
+          results.map(async (r) => {
+            if (!r || r.earningsDate) return;
             try {
-              const nseData = await fetchNseEarningsDate(r.symbol);
-              if (nseData?.dateStr) {
-                r.earningsDate = nseData.dateStr;
-                r.earningsDaysAway = nseData.daysAway;
+              const nseRes = await fetchNseEarningsDate(r.symbol);
+              if (nseRes && nseRes.dateStr) {
+                r.earningsDate = nseRes.dateStr;
+                r.earningsDaysAway = typeof nseRes.daysAway === 'number'
+                  ? nseRes.daysAway
+                  : calculateDaysAway(nseRes.dateStr);
+                const cleanSym = (r.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+                globalEarningsCache.set(cleanSym, { earningsDate: r.earningsDate, earningsDaysAway: r.earningsDaysAway });
               }
-            } catch (_e) {
-              // Silently swallow fallback errors
-            }
-          }));
-        }
+            } catch (_err) {}
+          })
+        );
       }
     }
 
     return results;
   } catch (error) {
-    if (error.name !== 'AbortError') {
+    if (error.name !== 'AbortError' && !isContextInvalidError(error)) {
       console.error("Failed to fetch stock quotes via chart API:", error);
     }
     return [];

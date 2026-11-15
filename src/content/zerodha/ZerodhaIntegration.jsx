@@ -4,7 +4,8 @@ import ZerodhaHeaderDock from './ZerodhaHeaderDock';
 import ZerodhaWatchlistPanel from './ZerodhaWatchlistPanel';
 import ZerodhaContextMenu from './ZerodhaContextMenu';
 import { extractKiteSymbol, switchKiteSymbol, isZerodhaChartWindow, extractKiteLiveChartQuote } from './kiteSymbolNavigator';
-import { getSundayOfWeek, getLocalDateString } from '../../utils/weekHelpers';
+import { getSundayOfWeek, getLocalDateString, getLatestWeekKey } from '../../utils/weekHelpers';
+import { saveData } from '../../services/storage';
 
 const isExtension = typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id;
 
@@ -64,7 +65,25 @@ export default function ZerodhaIntegration() {
   appDataRef.current = appData;
   const [activeSymbol, setActiveSymbol] = useState(() => extractKiteSymbol() || 'SONACOMS');
   const [region] = useState('IN');
-  const [selectedDate] = useState(() => getLocalDateString(new Date()));
+  const [selectedDate, setSelectedDate] = useState(() => {
+    try {
+      const saved = localStorage.getItem('tc_zerodha_selected_date');
+      if (saved) return saved;
+    } catch (_e) {}
+    return getLocalDateString(new Date());
+  });
+  const [selectedWatchlist, setSelectedWatchlist] = useState('ALL');
+  const selectedWatchlistRef = useRef(selectedWatchlist);
+  selectedWatchlistRef.current = selectedWatchlist;
+
+  const handleDateChange = useCallback((newDate) => {
+    if (!newDate) return;
+    setSelectedDate(newDate);
+    try {
+      localStorage.setItem('tc_zerodha_selected_date', newDate);
+    } catch (_e) {}
+  }, []);
+
   const [headerPortalNode, setHeaderPortalNode] = useState(null);
   const [visibleStocks, setVisibleStocks] = useState([]);
 
@@ -103,19 +122,42 @@ export default function ZerodhaIntegration() {
     x: 0,
     y: 0,
     stock: null,
+    weekKey: null,
     initialSubmenu: null,
   });
 
   // Live quotes cache shared across Watchlist and Header Dock
   const [liveQuotes, setLiveQuotes] = useState({});
 
-  const weekKey = useMemo(() => getSundayOfWeek(selectedDate), [selectedDate]);
+  const weekKey = useMemo(() => {
+    if (!selectedDate) return getSundayOfWeek(getLocalDateString(new Date()));
+    const regionBucket = appData?.weeks?.[region] || appData?.weeks;
+    if (regionBucket && regionBucket[selectedDate]) {
+      return selectedDate;
+    }
+    return getSundayOfWeek(selectedDate);
+  }, [selectedDate, appData, region]);
+
+  // Align selectedDate with latest week in appData if user has not explicitly navigated
+  useEffect(() => {
+    if (!appData?.weeks) return;
+    const regionBucket = appData.weeks[region] || appData.weeks;
+    const latestWeek = getLatestWeekKey(regionBucket);
+    if (!latestWeek) return;
+    try {
+      const saved = localStorage.getItem('tc_zerodha_selected_date');
+      if (!saved || (!regionBucket[saved] && getSundayOfWeek(saved) !== latestWeek && !regionBucket[getSundayOfWeek(saved)])) {
+        setSelectedDate(latestWeek);
+      }
+    } catch (_e) {}
+  }, [appData, region]);
 
   // Load initial appData from storage
   const loadData = useCallback(() => {
     safeStorage.get('trading_app_data', (res) => {
       if (res?.trading_app_data) {
         setAppData(res.trading_app_data);
+        appDataRef.current = res.trading_app_data;
       }
     });
   }, []);
@@ -127,6 +169,7 @@ export default function ZerodhaIntegration() {
       const handleStorageChange = (changes, area) => {
         if (area === 'local' && changes.trading_app_data?.newValue) {
           setAppData(changes.trading_app_data.newValue);
+          appDataRef.current = changes.trading_app_data.newValue;
         }
       };
       chrome.storage.onChanged.addListener(handleStorageChange);
@@ -339,7 +382,7 @@ export default function ZerodhaIntegration() {
         if (activeSymbol && handleDeleteStockRef.current) {
           e.preventDefault();
           e.stopPropagation();
-          handleDeleteStockRef.current(activeSymbol);
+          handleDeleteStockRef.current(activeSymbol, weekKey, selectedWatchlistRef.current);
           return;
         }
       }
@@ -370,6 +413,7 @@ export default function ZerodhaIntegration() {
             x: posX,
             y: posY,
             stock: targetStock,
+            weekKey,
             initialSubmenu: key === 'w' ? 'watchlist' : 'sector',
           });
           return;
@@ -461,64 +505,75 @@ export default function ZerodhaIntegration() {
   };
 
   // Reorder stocks via Drag & Drop
-  const handleReorderStocks = (newOrderArray, targetWeekKey) => {
-    if (!appData) return;
-    const updated = structuredClone(appData);
+  const handleReorderStocks = (newOrderArray, targetWeekKey = null) => {
+    const currentData = appDataRef.current || appData;
+    if (!currentData) return;
+    const updated = structuredClone(currentData);
     let targetWeeks = updated.weeks;
-    if (updated.weeks.US || updated.weeks.IN) {
+    if (updated.weeks?.US || updated.weeks?.IN) {
       if (!updated.weeks[region]) updated.weeks[region] = {};
       targetWeeks = updated.weeks[region];
     }
     const wk = targetWeekKey || weekKey;
     if (targetWeeks[wk]) {
       targetWeeks[wk].customOrder = newOrderArray;
+      targetWeeks[wk].lastUpdatedTime = Date.now();
       updated._lastModified = Date.now();
-      safeStorage.set({ trading_app_data: updated }, () => {
-        setAppData(updated);
-      });
+      appDataRef.current = updated;
+      setAppData(updated);
+      safeStorage.set({ trading_app_data: updated });
+      saveData(updated).catch(() => {});
     }
   };
 
   // Move stock to another section (sector/flag/tag) and reorder via Drag & Drop
   const handleMoveStockToSection = useCallback(
-    (draggedSymbol, targetSection, newOrderArray) => {
-      if (!draggedSymbol || !appData) return;
+    (draggedSymbol, targetSection, newOrderArray, targetWeekKey = null) => {
+      const currentData = appDataRef.current || appData;
+      if (!draggedSymbol || !currentData) return;
       const clean = draggedSymbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-      const updated = structuredClone(appData);
+      const updated = structuredClone(currentData);
       let targetWeeks = updated.weeks;
       if (updated.weeks?.US || updated.weeks?.IN) {
         if (!updated.weeks[region]) updated.weeks[region] = {};
         targetWeeks = updated.weeks[region];
       }
 
-      if (!targetWeeks[weekKey]) {
-        targetWeeks[weekKey] = { displayName: `Week of ${weekKey}`, stocks: {} };
+      const wk = targetWeekKey || weekKey;
+      if (!targetWeeks[wk]) {
+        targetWeeks[wk] = { displayName: `Week of ${wk}`, stocks: {} };
+      }
+      if (!targetWeeks[wk].stocks) {
+        targetWeeks[wk].stocks = {};
       }
 
-      let foundStock = targetWeeks[weekKey]?.stocks?.[clean] || targetWeeks[weekKey]?.stocks?.[draggedSymbol];
-      if (!foundStock && targetWeeks) {
-        for (const wk of Object.keys(targetWeeks)) {
-          if (targetWeeks[wk]?.stocks) {
-            for (const k of Object.keys(targetWeeks[wk].stocks)) {
-              if (k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean) {
-                foundStock = targetWeeks[wk].stocks[k];
-                break;
-              }
-            }
-          }
-          if (foundStock) break;
-        }
+      let stockKey = Object.keys(targetWeeks[wk].stocks).find(
+        (k) => k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean
+      );
+
+      if (!stockKey) {
+        stockKey = clean;
+        let cachedSector = updated.stockSectorCache?.[clean] || '';
+        targetWeeks[wk].stocks[clean] = {
+          symbol: clean,
+          sector: cachedSector,
+          tradable: false,
+          notes: '',
+          tags: [],
+          watchlists: [],
+          params: {},
+        };
       }
 
-      if (!foundStock) {
-        targetWeeks[weekKey].stocks[clean] = { symbol: clean, sector: '', tradable: false, notes: '', tags: [], params: {} };
-        foundStock = targetWeeks[weekKey].stocks[clean];
-      }
+      const foundStock = targetWeeks[wk].stocks[stockKey];
 
       // Apply section attribute update
       if (targetSection) {
         if (targetSection.grouping === 'sector') {
           foundStock.sector = targetSection.sector === 'Unassigned' ? '' : (targetSection.sector || '');
+          if (updated.stockSectorCache) {
+            updated.stockSectorCache[clean] = foundStock.sector;
+          }
         } else if (targetSection.grouping === 'flag') {
           foundStock.flagColor = targetSection.flagColor === 'no_flag' ? null : targetSection.flagColor;
         } else if (targetSection.grouping === 'tag') {
@@ -531,17 +586,20 @@ export default function ZerodhaIntegration() {
         }
       }
 
-      // Apply customOrder in weekKey
+      // Apply customOrder in target week
       if (Array.isArray(newOrderArray)) {
-        targetWeeks[weekKey].customOrder = newOrderArray;
+        targetWeeks[wk].customOrder = newOrderArray;
       }
 
+      targetWeeks[wk].lastUpdatedTime = Date.now();
       updated._lastModified = Date.now();
-      safeStorage.set({ trading_app_data: updated }, () => {
-        setAppData(updated);
-      });
+      appDataRef.current = updated;
+      setAppData(updated);
+
+      safeStorage.set({ trading_app_data: updated });
+      saveData(updated).catch(() => {});
     },
-    [appData, region, weekKey]
+    [region, weekKey, appData]
   );
 
   // Extract all available watchlists comprehensively across appData and all stocks
@@ -636,9 +694,9 @@ export default function ZerodhaIntegration() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [appData, region]);
 
-  // Unified resilient stock updater across current week and all historical weeks
+  // Unified resilient stock updater targeted specifically to the active week
   const updateStockInAppData = useCallback(
-    (symbol, updater) => {
+    (symbol, updater, specificWeekKey = null) => {
       const currentData = appDataRef.current || appData;
       if (!symbol || !currentData) return;
       const clean = symbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
@@ -648,63 +706,90 @@ export default function ZerodhaIntegration() {
         if (!updated.weeks[region]) updated.weeks[region] = {};
         targetWeeks = updated.weeks[region];
       }
-
-      // Try finding the stock in weekKey first, then search across all weeks in targetWeeks
-      let foundStock = null;
-      let foundWeekKey = weekKey;
-
-      if (targetWeeks?.[weekKey]?.stocks) {
-        for (const k of Object.keys(targetWeeks[weekKey].stocks)) {
-          if (k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean) {
-            foundStock = targetWeeks[weekKey].stocks[k];
-            foundWeekKey = weekKey;
-            break;
-          }
-        }
+      if (!targetWeeks) {
+        updated.weeks = { [region]: {} };
+        targetWeeks = updated.weeks[region];
       }
 
-      if (!foundStock && targetWeeks) {
+      // Determine the exact week to update
+      const targetWeekKey = specificWeekKey || contextMenu.weekKey || weekKey;
+      if (!targetWeeks[targetWeekKey]) {
+        targetWeeks[targetWeekKey] = { displayName: `Week of ${targetWeekKey}`, stocks: {} };
+      }
+      if (!targetWeeks[targetWeekKey].stocks || typeof targetWeeks[targetWeekKey].stocks !== 'object') {
+        targetWeeks[targetWeekKey].stocks = {};
+      }
+
+      // Locate stock in targetWeekKey
+      let stockKey = Object.keys(targetWeeks[targetWeekKey].stocks).find(
+        (k) => k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean
+      );
+
+      // If stock not found in targetWeekKey, create it in targetWeekKey
+      if (!stockKey) {
+        stockKey = clean;
+        let cachedSector = updated.stockSectorCache?.[clean] || '';
+        let cachedName = '';
+        let cachedNotes = '';
+        let cachedTags = [];
+        let cachedParams = {};
+
+        // Borrow metadata from historical weeks if available
         for (const wk of Object.keys(targetWeeks)) {
           if (targetWeeks[wk]?.stocks) {
-            for (const k of Object.keys(targetWeeks[wk].stocks)) {
+            for (const [k, st] of Object.entries(targetWeeks[wk].stocks)) {
               if (k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean) {
-                foundStock = targetWeeks[wk].stocks[k];
-                foundWeekKey = wk;
+                if (!cachedSector && st.sector) cachedSector = st.sector;
+                if (!cachedName && st.name) cachedName = st.name;
+                if (!cachedNotes && st.notes) cachedNotes = st.notes;
+                if (cachedTags.length === 0 && Array.isArray(st.tags) && st.tags.length > 0) cachedTags = [...st.tags];
+                if (Object.keys(cachedParams).length === 0 && st.params) cachedParams = { ...st.params };
                 break;
               }
             }
           }
-          if (foundStock) break;
         }
+
+        targetWeeks[targetWeekKey].stocks[stockKey] = {
+          symbol: clean,
+          name: cachedName,
+          sector: cachedSector,
+          tradable: false,
+          notes: cachedNotes,
+          tags: cachedTags,
+          watchlists: [],
+          params: cachedParams,
+        };
       }
 
-      // If stock not found in any week, create it in weekKey
-      if (!foundStock) {
-        if (!targetWeeks[weekKey]) targetWeeks[weekKey] = { displayName: `Week of ${weekKey}`, stocks: {} };
-        targetWeeks[weekKey].stocks[clean] = { symbol: clean, sector: '', tradable: false, notes: '', tags: [], params: {} };
-        foundStock = targetWeeks[weekKey].stocks[clean];
-        foundWeekKey = weekKey;
-      }
+      const targetStock = targetWeeks[targetWeekKey].stocks[stockKey];
+      updater(targetStock, targetWeeks[targetWeekKey], updated);
 
-      updater(foundStock, targetWeeks[foundWeekKey], updated);
-
+      targetWeeks[targetWeekKey].lastUpdatedTime = Date.now();
       updated._lastModified = Date.now();
       appDataRef.current = updated;
       setAppData(updated);
+
       safeStorage.set({ trading_app_data: updated });
+      saveData(updated).catch(() => {});
     },
-    [region, weekKey, appData]
+    [region, weekKey, contextMenu.weekKey, appData]
   );
 
   // Handle updating stock flag color
-  const handleUpdateStockFlag = (symbol, flagColor) => {
-    updateStockInAppData(symbol, (sObj) => {
-      sObj.flagColor = flagColor;
-      setContextMenu((prev) => (prev.stock?.symbol === symbol ? {
-        ...prev,
-        stock: { ...prev.stock, flagColor }
-      } : prev));
-    });
+  const handleUpdateStockFlag = (symbol, flagColor, fromWeekKey = null) => {
+    const targetWk = fromWeekKey || contextMenu.weekKey || weekKey;
+    updateStockInAppData(
+      symbol,
+      (sObj) => {
+        sObj.flagColor = flagColor;
+        setContextMenu((prev) => (prev.stock?.symbol === symbol ? {
+          ...prev,
+          stock: { ...prev.stock, flagColor }
+        } : prev));
+      },
+      targetWk
+    );
   };
 
   // Open Edit Modal for a stock
@@ -722,17 +807,22 @@ export default function ZerodhaIntegration() {
   const handleSaveEditModal = () => {
     if (!editingStock?.symbol || !appData) return;
     const symbol = editingStock.symbol;
-    updateStockInAppData(symbol, (currentStock) => {
-      currentStock.sector = editSector;
-      currentStock.notes = editNotes;
-      currentStock.tradable = editTradable;
-      currentStock.tags = editTags;
-    });
+    const targetWk = contextMenu.weekKey || weekKey;
+    updateStockInAppData(
+      symbol,
+      (currentStock) => {
+        currentStock.sector = editSector;
+        currentStock.notes = editNotes;
+        currentStock.tradable = editTradable;
+        currentStock.tags = editTags;
+      },
+      targetWk
+    );
     setIsEditModalOpen(false);
   };
 
-  // Quick Add Stock to Watchlist (supports optional direct symbol without prompt)
-  const handleAddStock = (customSymbol = null) => {
+  // Quick Add Stock to Watchlist (supports optional direct symbol without prompt and binds to active watchlist)
+  const handleAddStock = (customSymbol = null, targetWatchlist = null) => {
     let cleanSym = '';
     if (typeof customSymbol === 'string' && customSymbol.trim()) {
       cleanSym = customSymbol.trim().toUpperCase();
@@ -742,6 +832,10 @@ export default function ZerodhaIntegration() {
       cleanSym = symInput.trim().toUpperCase();
     }
 
+    const currentWl = targetWatchlist !== undefined && targetWatchlist !== null
+      ? targetWatchlist
+      : (selectedWatchlistRef.current || selectedWatchlist);
+
     const updated = structuredClone(appData || { weeks: {} });
     let targetWeeks = updated.weeks;
     if (updated.weeks?.US || updated.weeks?.IN) {
@@ -749,37 +843,123 @@ export default function ZerodhaIntegration() {
       targetWeeks = updated.weeks[region];
     }
     if (!targetWeeks[weekKey]) targetWeeks[weekKey] = { displayName: `Week of ${weekKey}`, stocks: {} };
+
+    const initialWatchlists = [];
+    if (currentWl && currentWl !== 'ALL') {
+      const matchedWl = allWatchlists.find((w) => w.id === currentWl || w.name === currentWl);
+      const targetId = matchedWl?.id || currentWl;
+      initialWatchlists.push(targetId);
+    }
+
     if (!targetWeeks[weekKey].stocks[cleanSym]) {
       targetWeeks[weekKey].stocks[cleanSym] = {
         symbol: cleanSym,
-        sector: 'Unassigned',
+        sector: updated.stockSectorCache?.[cleanSym] || 'Unassigned',
         tradable: false,
         notes: '',
         tags: [],
+        watchlists: initialWatchlists,
         params: {},
       };
+    } else if (currentWl && currentWl !== 'ALL') {
+      // Stock exists in the week, ensure current watchlist is assigned so it shows up in active watchlist
+      const sObj = targetWeeks[weekKey].stocks[cleanSym];
+      if (!Array.isArray(sObj.watchlists)) sObj.watchlists = [];
+      const matchedWl = allWatchlists.find((w) => w.id === currentWl || w.name === currentWl);
+      const targetId = matchedWl?.id || currentWl;
+      if (!sObj.watchlists.includes(targetId) && (!matchedWl?.name || !sObj.watchlists.includes(matchedWl.name))) {
+        sObj.watchlists.push(targetId);
+      }
     }
+
+    // Append to customOrder if customOrder exists and doesn't contain symbol
+    if (Array.isArray(targetWeeks[weekKey].customOrder)) {
+      if (!targetWeeks[weekKey].customOrder.includes(cleanSym)) {
+        targetWeeks[weekKey].customOrder.push(cleanSym);
+      }
+    }
+
+    targetWeeks[weekKey].lastUpdatedTime = Date.now();
     updated._lastModified = Date.now();
+    appDataRef.current = updated;
 
     safeStorage.set({ trading_app_data: updated }, () => {
       setAppData(updated);
+      saveData(updated).catch(() => {});
       setActiveSymbol(cleanSym);
       switchKiteSymbol(cleanSym);
     });
   };
 
+  // Create New Watchlist directly inside Kite integration
+  const handleCreateWatchlist = (name, assignStockSymbol = null) => {
+    if (!name || !name.trim()) return null;
+    const trimmed = name.trim();
+    const id = `wl_${Date.now()}`;
+    const newWl = { id, name: trimmed, color: 'blue' };
+
+    const currentData = appDataRef.current || appData || {};
+    const updated = structuredClone(currentData);
+    if (!Array.isArray(updated.watchlists)) {
+      updated.watchlists = [];
+    }
+
+    // Check if name already exists
+    const existing = updated.watchlists.find(
+      (w) => (typeof w === 'string' ? w : w.name)?.toLowerCase() === trimmed.toLowerCase()
+    );
+    const finalId = existing ? (typeof existing === 'string' ? existing : existing.id) : id;
+    if (!existing) {
+      updated.watchlists.push(newWl);
+    }
+
+    if (assignStockSymbol) {
+      const clean = assignStockSymbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+      let targetWeeks = updated.weeks;
+      if (updated.weeks?.US || updated.weeks?.IN) {
+        if (!updated.weeks[region]) updated.weeks[region] = {};
+        targetWeeks = updated.weeks[region];
+      }
+      const wk = contextMenu.weekKey || weekKey;
+      if (targetWeeks?.[wk]?.stocks?.[clean]) {
+        const sObj = targetWeeks[wk].stocks[clean];
+        if (!Array.isArray(sObj.watchlists)) sObj.watchlists = [];
+        if (!sObj.watchlists.includes(finalId) && !sObj.watchlists.includes(trimmed)) {
+          sObj.watchlists.push(finalId);
+        }
+      }
+    }
+
+    updated._lastModified = Date.now();
+    appDataRef.current = updated;
+    setAppData(updated);
+    safeStorage.set({ trading_app_data: updated });
+    saveData(updated).catch(() => {});
+
+    setSelectedWatchlist(finalId);
+    return finalId;
+  };
+
   // Context Menu handlers
-  const handleOpenContextMenu = (e, stock) => {
+  const handleOpenContextMenu = (e, stock, fromWeekKey = null, fromWatchlist = null) => {
     setContextMenu({
       isOpen: true,
       x: e.clientX,
       y: e.clientY,
       stock,
+      weekKey: fromWeekKey || weekKey,
+      selectedWatchlist: fromWatchlist !== undefined && fromWatchlist !== null ? fromWatchlist : selectedWatchlistRef.current,
     });
   };
 
   const handleCloseContextMenu = () => {
-    setContextMenu((prev) => ({ ...prev, isOpen: false, initialSubmenu: null }));
+    setContextMenu((prev) => ({
+      ...prev,
+      isOpen: false,
+      weekKey: null,
+      selectedWatchlist: null,
+      initialSubmenu: null,
+    }));
   };
 
   const handleSelectSector = (newSector) => {
@@ -787,79 +967,108 @@ export default function ZerodhaIntegration() {
     const sym = contextMenu.stock.symbol;
     const clean = sym.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
     const trimmedSector = (newSector || '').trim();
+    const targetWk = contextMenu.weekKey || weekKey;
 
-    updateStockInAppData(sym, (sObj, _weekObj, rootAppData) => {
-      sObj.sector = trimmedSector;
-      if (rootAppData) {
-        if (!rootAppData.stockSectorCache) rootAppData.stockSectorCache = {};
-        rootAppData.stockSectorCache[clean] = trimmedSector;
-      }
-    });
+    updateStockInAppData(
+      sym,
+      (sObj, _weekObj, rootAppData) => {
+        sObj.sector = trimmedSector;
+        if (rootAppData) {
+          if (trimmedSector) {
+            if (!Array.isArray(rootAppData.sectors)) rootAppData.sectors = [];
+            if (!rootAppData.sectors.includes(trimmedSector)) {
+              rootAppData.sectors.push(trimmedSector);
+            }
+          }
+          if (!rootAppData.stockSectorCache) rootAppData.stockSectorCache = {};
+          rootAppData.stockSectorCache[clean] = trimmedSector;
+        }
+      },
+      targetWk
+    );
 
     setContextMenu((prev) => (prev.stock?.symbol === sym ? {
       ...prev,
       stock: { ...prev.stock, sector: trimmedSector },
     } : prev));
+    handleCloseContextMenu();
   };
 
   const handleToggleWatchlist = (wlId) => {
     if (!contextMenu.stock?.symbol) return;
     const sym = contextMenu.stock.symbol;
-    updateStockInAppData(sym, (sObj) => {
-      const wls = Array.isArray(sObj.watchlists) ? [...sObj.watchlists] : [];
-      const matchedWl = allWatchlists.find((w) => w.id === wlId || w.name === wlId);
-      const targetId = matchedWl?.id || wlId;
-      const targetName = matchedWl?.name;
+    const targetWk = contextMenu.weekKey || weekKey;
+    updateStockInAppData(
+      sym,
+      (sObj) => {
+        const wls = Array.isArray(sObj.watchlists) ? [...sObj.watchlists] : [];
+        const matchedWl = allWatchlists.find((w) => w.id === wlId || w.name === wlId);
+        const targetId = matchedWl?.id || wlId;
+        const targetName = matchedWl?.name;
 
-      const idx = wls.findIndex((x) => x === targetId || (targetName && x === targetName));
-      if (idx !== -1) {
-        wls.splice(idx, 1);
-      } else {
-        wls.push(targetId);
-      }
-      sObj.watchlists = wls;
+        const idx = wls.findIndex((x) => x === targetId || (targetName && x === targetName));
+        if (idx !== -1) {
+          wls.splice(idx, 1);
+        } else {
+          wls.push(targetId);
+        }
+        sObj.watchlists = wls;
 
-      // Update active context menu stock immediately so checkmarks toggle live
-      setContextMenu((prev) => (prev.stock?.symbol === sym ? {
-        ...prev,
-        stock: { ...prev.stock, watchlists: wls }
-      } : prev));
-    });
+        // Update active context menu stock immediately so checkmarks toggle live
+        setContextMenu((prev) => (prev.stock?.symbol === sym ? {
+          ...prev,
+          stock: { ...prev.stock, watchlists: wls }
+        } : prev));
+      },
+      targetWk
+    );
+    handleCloseContextMenu();
   };
 
   const handleToggleTag = (tag) => {
     if (!contextMenu.stock?.symbol) return;
     const sym = contextMenu.stock.symbol;
-    updateStockInAppData(sym, (sObj) => {
-      const tags = Array.isArray(sObj.tags) ? [...sObj.tags] : [];
-      const idx = tags.indexOf(tag);
-      if (idx !== -1) tags.splice(idx, 1);
-      else tags.push(tag);
-      sObj.tags = tags;
+    const targetWk = contextMenu.weekKey || weekKey;
+    updateStockInAppData(
+      sym,
+      (sObj) => {
+        const tags = Array.isArray(sObj.tags) ? [...sObj.tags] : [];
+        const idx = tags.indexOf(tag);
+        if (idx !== -1) tags.splice(idx, 1);
+        else tags.push(tag);
+        sObj.tags = tags;
 
-      setContextMenu((prev) => (prev.stock?.symbol === sym ? {
-        ...prev,
-        stock: { ...prev.stock, tags }
-      } : prev));
-    });
+        setContextMenu((prev) => (prev.stock?.symbol === sym ? {
+          ...prev,
+          stock: { ...prev.stock, tags }
+        } : prev));
+      },
+      targetWk
+    );
+    handleCloseContextMenu();
   };
 
   const handleToggleTradable = () => {
     if (!contextMenu.stock?.symbol) return;
     const sym = contextMenu.stock.symbol;
-    updateStockInAppData(sym, (sObj) => {
-      sObj.tradable = !sObj.tradable;
+    const targetWk = contextMenu.weekKey || weekKey;
+    updateStockInAppData(
+      sym,
+      (sObj) => {
+        sObj.tradable = !sObj.tradable;
 
-      setContextMenu((prev) => (prev.stock?.symbol === sym ? {
-        ...prev,
-        stock: { ...prev.stock, tradable: sObj.tradable }
-      } : prev));
-    });
+        setContextMenu((prev) => (prev.stock?.symbol === sym ? {
+          ...prev,
+          stock: { ...prev.stock, tradable: sObj.tradable }
+        } : prev));
+      },
+      targetWk
+    );
     handleCloseContextMenu();
   };
 
   const handleDeleteStock = useCallback(
-    (targetSymbol) => {
+    (targetSymbol, specificWeekKey = null, specificWatchlist = null) => {
       const symbol =
         (typeof targetSymbol === 'string' && targetSymbol) ||
         targetSymbol?.symbol ||
@@ -867,9 +1076,18 @@ export default function ZerodhaIntegration() {
         activeSymbol;
       if (!symbol) return;
 
-      const navList = visibleStocks.length > 0 ? visibleStocks : currentWeekStocksList;
+      const currentWk = specificWeekKey || contextMenu.weekKey || weekKey;
+      const targetWl = specificWatchlist !== undefined && specificWatchlist !== null
+        ? specificWatchlist
+        : (contextMenu.selectedWatchlist !== undefined && contextMenu.selectedWatchlist !== null
+          ? contextMenu.selectedWatchlist
+          : selectedWatchlistRef.current);
+
+      const isWatchlistSpecific = Boolean(targetWl && targetWl !== 'ALL');
+      const cleanTarget = symbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
       const cleanActive = (activeSymbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-      const cleanTarget = (symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+
+      const navList = visibleStocks.length > 0 ? visibleStocks : currentWeekStocksList;
 
       let nextStockToSelect = null;
       if (cleanActive === cleanTarget && navList.length > 1) {
@@ -883,39 +1101,132 @@ export default function ZerodhaIntegration() {
         }
       }
 
-      updateStockInAppData(symbol, (_sObj, weekObj) => {
-        if (weekObj?.stocks) {
-          delete weekObj.stocks[symbol];
-          const clean = symbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-          delete weekObj.stocks[clean];
-          Object.keys(weekObj.stocks).forEach((k) => {
-            if (k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === clean) {
-              delete weekObj.stocks[k];
-            }
+      // Resiliently update and persist appData
+      const currentData = appDataRef.current || appData;
+      if (currentData) {
+        const updated = structuredClone(currentData);
+        let targetWeeks = updated.weeks;
+        if (updated.weeks?.US || updated.weeks?.IN) {
+          if (!updated.weeks[region]) updated.weeks[region] = {};
+          targetWeeks = updated.weeks[region];
+        }
+        if (!targetWeeks) {
+          updated.weeks = { [region]: {} };
+          targetWeeks = updated.weeks[region];
+        }
+
+        // Determine candidate week keys (targeted week first, then search any other weeks)
+        const weekKeysToCheck = [currentWk];
+        if (targetWeeks && typeof targetWeeks === 'object') {
+          Object.keys(targetWeeks).forEach((wk) => {
+            if (!weekKeysToCheck.includes(wk)) weekKeysToCheck.push(wk);
           });
-          if (Array.isArray(weekObj.customOrder)) {
-            weekObj.customOrder = weekObj.customOrder.filter((s) => {
-              const sc = (s || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-              return s !== symbol && sc !== clean;
-            });
+        }
+
+        let modified = false;
+
+        // Resolve matched watchlist ID and name for matching
+        let matchedWlId = targetWl;
+        let matchedWlName = targetWl;
+        if (Array.isArray(updated.watchlists)) {
+          const found = updated.watchlists.find((w) => w.id === targetWl || w.name === targetWl);
+          if (found) {
+            matchedWlId = found.id || targetWl;
+            matchedWlName = found.name || targetWl;
           }
         }
-      });
 
-      if (nextStockToSelect && nextStockToSelect.symbol) {
-        lastUserNavigatedSymbolRef.current = nextStockToSelect.symbol;
-        lastUserNavigatedTimeRef.current = Date.now();
-        setActiveSymbol(nextStockToSelect.symbol);
-        switchKiteSymbol(nextStockToSelect.symbol);
-        const el = document.getElementById(`tc-stock-row-${nextStockToSelect.symbol}`);
-        if (typeof el?.scrollIntoView === 'function') {
-          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        for (const wk of weekKeysToCheck) {
+          const weekObj = targetWeeks[wk];
+          if (!weekObj || !weekObj.stocks) continue;
+
+          const matchingKeys = Object.keys(weekObj.stocks).filter((k) => {
+            const cleanK = k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+            return cleanK === cleanTarget || k === symbol;
+          });
+
+          if (matchingKeys.length === 0) continue;
+
+          const isDefaultOrAll = !targetWl || targetWl === 'ALL' || targetWl === 'wl_default' || targetWl === 'Default Watchlist';
+
+          if (isWatchlistSpecific && !isDefaultOrAll) {
+            matchingKeys.forEach((k) => {
+              const st = weekObj.stocks[k];
+              let remainingWls = [];
+              if (st && Array.isArray(st.watchlists)) {
+                remainingWls = st.watchlists.filter(
+                  (w) => w !== targetWl && w !== matchedWlId && w !== matchedWlName
+                );
+                st.watchlists = remainingWls;
+              }
+              // If the stock has no other watchlists left (or only belonged to this one), permanently delete it from the week
+              if (remainingWls.length === 0) {
+                delete weekObj.stocks[k];
+                if (Array.isArray(weekObj.customOrder)) {
+                  weekObj.customOrder = weekObj.customOrder.filter((s) => {
+                    const sc = (s || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+                    return s !== symbol && sc !== cleanTarget;
+                  });
+                }
+              }
+              modified = true;
+            });
+          } else {
+            // Permanently remove the stock from this week
+            matchingKeys.forEach((k) => {
+              delete weekObj.stocks[k];
+              modified = true;
+            });
+            if (Array.isArray(weekObj.customOrder)) {
+              weekObj.customOrder = weekObj.customOrder.filter((s) => {
+                const sc = (s || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+                return s !== symbol && sc !== cleanTarget;
+              });
+            }
+          }
+
+          weekObj.lastUpdatedTime = Date.now();
+          if (wk === currentWk && modified) break;
+        }
+
+        if (modified) {
+          updated._lastModified = Date.now();
+          appDataRef.current = updated;
+          setAppData(updated);
+
+          safeStorage.set({ trading_app_data: updated });
+          saveData(updated).catch(() => {});
+        }
+      }
+
+      if (cleanActive === cleanTarget) {
+        if (nextStockToSelect && nextStockToSelect.symbol) {
+          lastUserNavigatedSymbolRef.current = nextStockToSelect.symbol;
+          lastUserNavigatedTimeRef.current = Date.now();
+          setActiveSymbol(nextStockToSelect.symbol);
+          switchKiteSymbol(nextStockToSelect.symbol);
+          const el = document.getElementById(`tc-stock-row-${nextStockToSelect.symbol}`);
+          if (typeof el?.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        } else {
+          // If no adjacent stock in current list, select first remaining stock from current week if available
+          const remaining = (navList || []).find((s) => {
+            const sym = (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+            return sym !== cleanTarget;
+          });
+          if (remaining?.symbol) {
+            lastUserNavigatedSymbolRef.current = remaining.symbol;
+            lastUserNavigatedTimeRef.current = Date.now();
+            setActiveSymbol(remaining.symbol);
+            switchKiteSymbol(remaining.symbol);
+          }
         }
       }
 
       handleCloseContextMenu();
     },
-    [contextMenu.stock, activeSymbol, visibleStocks, currentWeekStocksList, updateStockInAppData]
+    [contextMenu.stock, contextMenu.weekKey, contextMenu.selectedWatchlist, activeSymbol, visibleStocks, currentWeekStocksList, weekKey, region, appData]
   );
   handleDeleteStockRef.current = handleDeleteStock;
 
@@ -948,6 +1259,12 @@ export default function ZerodhaIntegration() {
         appData={appData}
         region={region}
         activeSymbol={activeSymbol}
+        selectedDate={selectedDate}
+        onDateChange={handleDateChange}
+        weekKey={weekKey}
+        selectedWatchlist={selectedWatchlist}
+        onWatchlistChange={setSelectedWatchlist}
+        onCreateWatchlist={handleCreateWatchlist}
         onSelectStock={handleSelectStock}
         onOpenContextMenu={handleOpenContextMenu}
         onUpdateStockFlag={handleUpdateStockFlag}
@@ -970,11 +1287,14 @@ export default function ZerodhaIntegration() {
         watchlists={allWatchlists}
         availableSectors={allSectors}
         availableTags={allTags}
+        selectedWatchlist={contextMenu.selectedWatchlist || selectedWatchlist}
+        weekKey={contextMenu.weekKey || weekKey}
         onClose={handleCloseContextMenu}
+        onCreateWatchlist={handleCreateWatchlist}
         onToggleWatchlist={handleToggleWatchlist}
         onSelectSector={handleSelectSector}
         onSelectFlagColor={(col) => {
-          if (contextMenu.stock) handleUpdateStockFlag(contextMenu.stock.symbol, col);
+          if (contextMenu.stock) handleUpdateStockFlag(contextMenu.stock.symbol, col, contextMenu.weekKey || weekKey);
           handleCloseContextMenu();
         }}
         onToggleTag={handleToggleTag}
