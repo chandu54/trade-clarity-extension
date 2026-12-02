@@ -123,6 +123,33 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "WARM_KITE_INSTRUMENTS") {
+    loadOrRefreshKiteInstruments(false)
+      .then((cache) => {
+        sendResponse({ success: true, count: Object.keys(cache?.map || {}).length });
+      })
+      .catch((err) => {
+        sendResponse({ success: false, error: err?.message || "Failed to warm instruments" });
+      });
+    return true;
+  }
+
+  if (message.action === "RESOLVE_KITE_TOKEN") {
+    const { symbol, exchange = "NSE" } = message.payload || {};
+    resolveKiteTokenFromMaster(symbol, exchange)
+      .then((resolved) => {
+        if (resolved) {
+          sendResponse({ success: true, ...resolved });
+        } else {
+          sendResponse({ success: false, token: null });
+        }
+      })
+      .catch((err) => {
+        sendResponse({ success: false, token: null, error: err?.message || "Resolution failed" });
+      });
+    return true;
+  }
+
   if (message.action === "GET_METRICS_QUEUE_STATUS") {
     sendResponse({
       isProcessing,
@@ -225,6 +252,198 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return true;
 });
+
+// Zerodha Kite live instruments master resolver (supports newly listed IPOs & renamed tickers)
+const KITE_INSTRUMENTS_CACHE_KEY = "tc_zerodha_api_instruments_cache";
+const KITE_INSTRUMENTS_TTL_MS = 12 * 60 * 60 * 1000;
+const KITE_MISS_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
+const KITE_SUFFIXES = ["", "-SM", "-BE", "-ST", "-BZ", "-EQ"];
+
+let kiteInstrumentsMemoryCache = null;
+let kiteInstrumentsFetchPromise = null;
+
+function splitKiteCsvLine(line) {
+  if (!line.includes('"')) return line.split(",");
+  const cols = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === "," && !inQuotes) {
+      cols.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  cols.push(current.trim());
+  return cols;
+}
+
+function parseKiteInstrumentsCsv(csvText, targetMap) {
+  if (!csvText || typeof csvText !== "string") return 0;
+  const lines = csvText.split(/\r?\n/);
+  if (lines.length < 2) return 0;
+
+  const headers = splitKiteCsvLine(lines[0]).map((h) => h.replace(/^"|"$/g, "").trim().toLowerCase());
+  const tokIdx = headers.indexOf("instrument_token");
+  const symIdx = headers.indexOf("tradingsymbol");
+  const exIdx = headers.indexOf("exchange");
+  const segIdx = headers.indexOf("segment");
+  const typeIdx = headers.indexOf("instrument_type");
+  if (tokIdx === -1 || symIdx === -1) return 0;
+
+  let added = 0;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const cols = splitKiteCsvLine(line);
+    if (cols.length <= Math.max(tokIdx, symIdx)) continue;
+
+    const token = (cols[tokIdx] || "").replace(/^"|"$/g, "").trim();
+    const sym = (cols[symIdx] || "").replace(/^"|"$/g, "").trim().toUpperCase();
+    const ex = (exIdx !== -1 ? cols[exIdx] : segIdx !== -1 ? cols[segIdx] : "").replace(/^"|"$/g, "").trim().toUpperCase();
+    const instType = (typeIdx !== -1 ? cols[typeIdx] : "").replace(/^"|"$/g, "").trim().toUpperCase();
+
+    if (!token || !sym || !/^\d+$/.test(token)) continue;
+    if (ex !== "NSE" && ex !== "BSE") continue;
+    if (instType && !["EQ", "BE", "SM", "ST", "BZ"].includes(instType)) continue;
+    // Skip T-Bills / Govt Securities / Non-convertible debentures to keep cache compact
+    if (/^\d+.*-(TB|SG|GS|N\d)$/.test(sym)) continue;
+
+    targetMap[`${ex}:${sym}`] = token;
+    added++;
+  }
+  return added;
+}
+
+async function fetchKiteCsvText(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      signal: controller.signal,
+      headers: {
+        "Accept": "text/csv,text/plain,*/*",
+      },
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    if (text && text.includes("instrument_token") && text.includes("tradingsymbol")) {
+      return text;
+    }
+    return null;
+  } catch (_err) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadOrRefreshKiteInstruments(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && kiteInstrumentsMemoryCache?.map && now - kiteInstrumentsMemoryCache.fetchedAt < KITE_INSTRUMENTS_TTL_MS) {
+    return kiteInstrumentsMemoryCache;
+  }
+
+  if (!forceRefresh && typeof chrome !== "undefined" && chrome.storage?.local) {
+    try {
+      const stored = await new Promise((resolve) => chrome.storage.local.get([KITE_INSTRUMENTS_CACHE_KEY], resolve));
+      const entry = stored?.[KITE_INSTRUMENTS_CACHE_KEY];
+      if (entry?.map && entry.fetchedAt && now - entry.fetchedAt < KITE_INSTRUMENTS_TTL_MS && Object.keys(entry.map).length > 0) {
+        kiteInstrumentsMemoryCache = entry;
+        return entry;
+      }
+    } catch (_e) {}
+  }
+
+  if (kiteInstrumentsFetchPromise) {
+    return kiteInstrumentsFetchPromise;
+  }
+
+  kiteInstrumentsFetchPromise = (async () => {
+    const newMap = {};
+    const [nseCsv, bseCsv] = await Promise.all([
+      fetchKiteCsvText("https://api.kite.trade/instruments/NSE"),
+      fetchKiteCsvText("https://api.kite.trade/instruments/BSE"),
+    ]);
+
+    let total = 0;
+    if (nseCsv) total += parseKiteInstrumentsCsv(nseCsv, newMap);
+    if (bseCsv) total += parseKiteInstrumentsCsv(bseCsv, newMap);
+
+    if (total === 0) {
+      const combinedCsv = await fetchKiteCsvText("https://api.kite.trade/instruments");
+      if (combinedCsv) {
+        total += parseKiteInstrumentsCsv(combinedCsv, newMap);
+      }
+    }
+
+    if (total > 0) {
+      const entry = { fetchedAt: Date.now(), map: newMap };
+      kiteInstrumentsMemoryCache = entry;
+      if (typeof chrome !== "undefined" && chrome.storage?.local) {
+        chrome.storage.local.set({ [KITE_INSTRUMENTS_CACHE_KEY]: entry }, () => {});
+      }
+      console.log(`[BG] Cached ${total} live Zerodha NSE/BSE instruments from api.kite.trade`);
+      return entry;
+    }
+
+    return kiteInstrumentsMemoryCache || { fetchedAt: 0, map: {} };
+  })();
+
+  try {
+    return await kiteInstrumentsFetchPromise;
+  } finally {
+    kiteInstrumentsFetchPromise = null;
+  }
+}
+
+function lookupKiteInstrumentInMap(map, rawSymbol, preferredExchange = "NSE") {
+  if (!map || !rawSymbol) return null;
+  const raw = String(rawSymbol).trim().toUpperCase();
+  let prefEx = (preferredExchange || "NSE").toUpperCase();
+  if (raw.startsWith("BSE:") || raw.endsWith(".BO")) prefEx = "BSE";
+  else if (raw.startsWith("NSE:") || raw.endsWith(".NS")) prefEx = "NSE";
+
+  const clean = raw.replace(/^(NSE|BSE|NFO|MCX):/, "").replace(/\.(NS|BO)$/, "").trim();
+  if (!clean) return null;
+
+  const exOrder = prefEx === "BSE" ? ["BSE", "NSE"] : ["NSE", "BSE"];
+  for (const suffix of KITE_SUFFIXES) {
+    const symCandidate = `${clean}${suffix}`;
+    for (const ex of exOrder) {
+      const tok = map[`${ex}:${symCandidate}`];
+      if (tok) {
+        return {
+          token: String(tok),
+          tradingsymbol: symCandidate,
+          exchange: ex,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveKiteTokenFromMaster(symbol, exchange = "NSE") {
+  if (!symbol) return null;
+  let cache = await loadOrRefreshKiteInstruments(false);
+  let hit = lookupKiteInstrumentInMap(cache?.map, symbol, exchange);
+  if (hit) return hit;
+
+  // If missed and cache is older than cooldown (5 min), force a fresh download to catch same-day IPOs/renames
+  if (!cache?.fetchedAt || Date.now() - cache.fetchedAt > KITE_MISS_REFRESH_COOLDOWN_MS) {
+    cache = await loadOrRefreshKiteInstruments(true);
+    hit = lookupKiteInstrumentInMap(cache?.map, symbol, exchange);
+    if (hit) return hit;
+  }
+
+  return null;
+}
 
 // Chrome MV3 Alarm Listener to wake up service worker if terminated during countdown delay
 if (typeof chrome !== "undefined" && chrome.alarms?.onAlarm) {

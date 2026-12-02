@@ -2,7 +2,7 @@
   "name": "TradeClarity.market",
   "description": "Professional swing trading research terminal. Organize watchlists weekly, quantify setups, Journaling and get AI insights.",
   "author": "TradeClarity Team",
-  "version": "3.4.3",
+  "version": "3.4.4",
   "manifest_version": 3,
   "permissions": [
     "storage",
@@ -23,7 +23,8 @@
     "https://archives.nseindia.com/*",
     "https://api.nasdaq.com/*",
     "https://news.google.com/*",
-    "https://chartink.com/*"
+    "https://chartink.com/*",
+    "https://api.kite.trade/*"
   ],
   "action": {
     "default_title": "Open TradeClarity.market",

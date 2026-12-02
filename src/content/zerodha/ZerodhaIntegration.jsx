@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import ZerodhaHeaderDock from './ZerodhaHeaderDock';
 import ZerodhaWatchlistPanel from './ZerodhaWatchlistPanel';
 import ZerodhaContextMenu from './ZerodhaContextMenu';
-import { extractKiteSymbol, switchKiteSymbol, isZerodhaChartWindow, extractKiteLiveChartQuote } from './kiteSymbolNavigator';
+import { extractKiteSymbol, switchKiteSymbol, isZerodhaChartWindow, extractKiteLiveChartQuote, warmKiteInstruments } from './kiteSymbolNavigator';
 import { getSundayOfWeek, getLocalDateString, getLatestWeekKey } from '../../utils/weekHelpers';
 import { saveData } from '../../services/storage';
 
@@ -58,6 +58,19 @@ const safeStorage = {
   },
 };
 
+const cleanKiteSym = (val = '') =>
+  String(val || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').trim().toUpperCase();
+
+const baseKiteSym = (val = '') =>
+  cleanKiteSym(val).replace(/-(SM|BE|ST|BZ|EQ)$/i, '');
+
+const isSameKiteSymbol = (a, b) => {
+  const ca = cleanKiteSym(a);
+  const cb = cleanKiteSym(b);
+  if (!ca || !cb) return false;
+  return ca === cb || baseKiteSym(ca) === baseKiteSym(cb);
+};
+
 export default function ZerodhaIntegration() {
   const [isChart, setIsChart] = useState(() => isZerodhaChartWindow());
   const [appData, setAppData] = useState(null);
@@ -101,6 +114,13 @@ export default function ZerodhaIntegration() {
       clearInterval(interval);
     };
   }, []);
+
+  // Warm live Zerodha NSE/BSE instruments master in background when entering Chart Mode
+  useEffect(() => {
+    if (isChart) {
+      warmKiteInstruments();
+    }
+  }, [isChart]);
 
   // Guards to prevent background URL poll from overriding user's intentional keyboard/click navigation
   const lastUserNavigatedSymbolRef = useRef(null);
@@ -186,15 +206,14 @@ export default function ZerodhaIntegration() {
       // If user recently clicked a stock inside TradeClarity, wait only until the URL catches up to that clicked symbol
       if (Date.now() - lastUserNavigatedTimeRef.current < 3500) {
         if (lastUserNavigatedSymbolRef.current) {
-          const cleanLast = lastUserNavigatedSymbolRef.current.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-          if (sym !== cleanLast) {
+          if (!isSameKiteSymbol(sym, lastUserNavigatedSymbolRef.current)) {
             // URL has not yet caught up to what the user clicked in TradeClarity
             return;
           }
         }
       }
 
-      if (sym !== activeSymbol) {
+      if (!isSameKiteSymbol(sym, activeSymbol)) {
         setActiveSymbol(sym);
       }
     };
@@ -326,23 +345,22 @@ export default function ZerodhaIntegration() {
   const activeStockData = useMemo(() => {
     if (!appData?.weeks || !activeSymbol) return null;
     const regionBucket = appData.weeks[region] || appData.weeks;
-    const cleanActive = activeSymbol.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
+    const cleanActive = cleanKiteSym(activeSymbol);
 
     // 1. Check weekKey stocks first
     const stocksMap = regionBucket?.[weekKey]?.stocks || {};
     if (stocksMap[activeSymbol]) return stocksMap[activeSymbol];
     if (stocksMap[cleanActive]) return stocksMap[cleanActive];
-    const inCurrentWeek = Object.values(stocksMap).find((s) => {
-      const cleanS = (s?.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-      return cleanS === cleanActive;
-    });
+    const inCurrentWeek =
+      Object.values(stocksMap).find((s) => cleanKiteSym(s?.symbol) === cleanActive) ||
+      Object.values(stocksMap).find((s) => isSameKiteSymbol(s?.symbol, cleanActive));
     if (inCurrentWeek) return inCurrentWeek;
 
     // 2. Search across ALL other weeks in regionBucket
     for (const wk of Object.keys(regionBucket)) {
       if (wk !== weekKey && regionBucket[wk]?.stocks) {
         for (const k of Object.keys(regionBucket[wk].stocks)) {
-          if (k.replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase() === cleanActive) {
+          if (isSameKiteSymbol(k, cleanActive)) {
             return regionBucket[wk].stocks[k];
           }
         }
@@ -435,11 +453,11 @@ export default function ZerodhaIntegration() {
         e.preventDefault();
         e.stopPropagation();
 
-        const cleanActive = (activeSymbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-        const currentIdx = navList.findIndex((s) => {
-          const sym = (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-          return sym === cleanActive;
-        });
+        const cleanActive = cleanKiteSym(activeSymbol);
+        let currentIdx = navList.findIndex((s) => cleanKiteSym(s.symbol) === cleanActive);
+        if (currentIdx === -1) {
+          currentIdx = navList.findIndex((s) => isSameKiteSymbol(s.symbol, cleanActive));
+        }
 
         let nextIdx = 0;
         if (currentIdx !== -1) {
@@ -453,7 +471,7 @@ export default function ZerodhaIntegration() {
           lastUserNavigatedSymbolRef.current = nextStock.symbol;
           lastUserNavigatedTimeRef.current = Date.now();
           setActiveSymbol(nextStock.symbol);
-          switchKiteSymbol(nextStock.symbol);
+          switchKiteSymbol(nextStock.symbol, nextStock.exchange || 'NSE');
           // Auto scroll into view
           const el = document.getElementById(`tc-stock-row-${nextStock.symbol}`);
           if (typeof el?.scrollIntoView === 'function') {
@@ -501,7 +519,7 @@ export default function ZerodhaIntegration() {
     lastUserNavigatedSymbolRef.current = stock.symbol;
     lastUserNavigatedTimeRef.current = Date.now();
     setActiveSymbol(stock.symbol);
-    switchKiteSymbol(stock.symbol);
+    switchKiteSymbol(stock.symbol, stock.exchange || 'NSE');
   };
 
   // Reorder stocks via Drag & Drop

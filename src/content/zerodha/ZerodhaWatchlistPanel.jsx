@@ -2041,7 +2041,9 @@ export default function ZerodhaWatchlistPanel({
                     group.stocks.map((s) => {
                       const cleanActive = (activeSymbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
                       const cleanStock = (s.symbol || '').replace(/^(NSE|BSE|NFO|MCX):/i, '').replace(/\.(NS|BO)$/i, '').toUpperCase();
-                      const isActive = cleanStock === cleanActive;
+                      const baseActive = cleanActive.replace(/-(SM|BE|ST|BZ|EQ)$/i, '');
+                      const baseStock = cleanStock.replace(/-(SM|BE|ST|BZ|EQ)$/i, '');
+                      const isActive = cleanStock === cleanActive || (baseStock && baseStock === baseActive);
                       const liveQuote = liveQuotes[cleanStock] || liveQuotes[s.symbol];
                       const hasLivePrice = liveQuote && typeof liveQuote.currentPrice === 'number' && liveQuote.currentPrice > 0;
                       const priceVal = hasLivePrice ? liveQuote.currentPrice : (s.currentPrice ?? 0);

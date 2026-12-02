@@ -193,6 +193,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={handleSelectStock}
         onOpenContextMenu={handleOpenContext}
       />
@@ -217,6 +219,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -243,6 +247,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
         onReorderStocks={handleReorder}
       />
@@ -276,6 +282,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
         onMoveStockToSection={handleMove}
       />
@@ -311,6 +319,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -354,6 +364,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -375,6 +387,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -460,6 +474,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={unlistedStockData}
         region="IN"
         activeSymbol="JPL"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -480,6 +496,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={mockAppData}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
         onDeleteStock={handleDeleteStock}
       />
@@ -523,6 +541,8 @@ describe('ZerodhaWatchlistPanel', () => {
         appData={dataWithUntagged}
         region="IN"
         activeSymbol="SONACOMS"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
       />
     );
@@ -823,6 +843,8 @@ describe('ZerodhaContextMenu component', () => {
         appData={stockWithoutFlagData}
         region="IN"
         activeSymbol="TRENT"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
         onUpdateStockFlag={handleUpdateStockFlag}
       />
@@ -882,6 +904,8 @@ describe('ZerodhaContextMenu component', () => {
         appData={mockData}
         region="IN"
         activeSymbol="RELIANCE"
+        selectedDate="2026-11-08"
+        weekKey="2026-11-08"
         onSelectStock={vi.fn()}
         onAddStock={handleAdd}
       />
@@ -1388,8 +1412,11 @@ describe('ZerodhaContextMenu component', () => {
   });
 
   it('reads earnings from globalEarningsCache immediately with zero delay', () => {
+    const nearDate = new Date(Date.now() + 5 * 86400000);
+    const dateStr = nearDate.toISOString().split('T')[0];
+
     globalEarningsCache.set('PARASHLTH', {
-      earningsDate: 'Nov 20, 2026',
+      earningsDate: dateStr,
       earningsDaysAway: 5,
     });
 
