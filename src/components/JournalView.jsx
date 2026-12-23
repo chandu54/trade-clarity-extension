@@ -1006,11 +1006,11 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     return Array.from(strategies);
   }, [calculatedPositions]);
 
-  // Filter positions
-  const filteredPositions = useMemo(() => {
+  // Filter positions by selected Strategy and Date Range (drives top KPI strip + table base)
+  const dateFilteredPositions = useMemo(() => {
     const now = new Date();
 
-    const filtered = calculatedPositions.filter(p => {
+    return calculatedPositions.filter(p => {
       // Strategy Filter logic
       if (strategyFilter !== 'All' && p.setup !== strategyFilter) {
         return false;
@@ -1049,13 +1049,18 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
         }
       }
 
-      const q = searchQuery.toLowerCase().trim();
+      return inDateRange;
+    });
+  }, [calculatedPositions, strategyFilter, dateFilterType, dateRangeFilter, customStartDate, customEndDate, selectedWeek]);
+
+  // Filter positions (adds search + status tab filters on top of dateFilteredPositions)
+  const filteredPositions = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    const filtered = dateFilteredPositions.filter(p => {
       const symbolMatch = p.symbol.toLowerCase().includes(q);
       const setupMatch = p.setup ? p.setup.toLowerCase().includes(q) : false;
       const notesMatch = p.notes ? p.notes.toLowerCase().includes(q) : false;
       const matchSearch = symbolMatch || setupMatch || notesMatch;
-
-      if (!inDateRange) return false;
 
       if (statusFilter === 'All') return matchSearch;
       if (statusFilter === 'Open') return !p.isClosed && matchSearch;
@@ -1133,7 +1138,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       }
       return sortDirection === 'asc' ? valA - valB : valB - valA;
     });
-  }, [calculatedPositions, searchQuery, statusFilter, strategyFilter, dateFilterType, dateRangeFilter, customStartDate, customEndDate, selectedWeek, sortColumn, sortDirection, liveMAs]);
+  }, [dateFilteredPositions, searchQuery, statusFilter, sortColumn, sortDirection, liveMAs]);
 
   // Edit Stock State & Helpers
   const [selectedStockForEdit, setSelectedStockForEdit] = useState(null);
@@ -1464,10 +1469,10 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
 
 
-  // Overall Performance metrics
+  // Overall Performance metrics (scoped to selected Strategy + Date Range)
   const metrics = useMemo(() => {
-    const closed = calculatedPositions.filter(p => p.isClosed);
-    const total = calculatedPositions.length;
+    const closed = dateFilteredPositions.filter(p => p.isClosed);
+    const total = dateFilteredPositions.length;
 
     let wins = 0;
     let losses = 0;
@@ -1486,7 +1491,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       }
     });
 
-    calculatedPositions.filter(p => !p.isClosed).forEach(p => {
+    dateFilteredPositions.filter(p => !p.isClosed).forEach(p => {
       netR += p.rMultiple;
     });
 
@@ -1514,7 +1519,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       grossGains,
       grossLosses
     };
-  }, [calculatedPositions]);
+  }, [dateFilteredPositions]);
 
 
 
@@ -1524,7 +1529,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
 
 
-  // Dashboard Metrics
+  // Dashboard Metrics (scoped to selected Strategy + Date Range)
   const dashboardMetrics = useMemo(() => {
     let investedCapital = 0;
     let totalPnL = 0;
@@ -1532,7 +1537,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     let openRisk = 0;
     let lockedProfit = 0;
 
-    calculatedPositions.forEach(p => {
+    dateFilteredPositions.forEach(p => {
       totalPnL += p.totalPnL;
       if (!p.isClosed) {
         investedCapital += (p.openQty * p.avgEntryPrice);
@@ -1556,7 +1561,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       openRiskPct,
       lockedProfit
     };
-  }, [calculatedPositions, accountCapital]);
+  }, [dateFilteredPositions, accountCapital]);
 
 
 

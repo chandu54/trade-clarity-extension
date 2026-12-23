@@ -210,10 +210,12 @@ export function buildKiteSyncPlan({
         .map((tx) => String(tx.date))
         .sort()[0] || ''
       : '';
-    // Never merge a historical/pre-window SELL into a newer Open position entered on a later date
-    const isSellBeforeOpenEntry = Boolean(openJournal && type === 'Sell' && openEarliestBuyDate && date < openEarliestBuyDate);
+    // Never merge ANY historical/pre-window execution (Buy OR Sell) into a newer Open position
+    // entered on a later date — otherwise historical Buys get stolen from their matching historical Sells,
+    // inflating the newer Open qty and dropping realized P&L.
+    const isBeforeOpenEntry = Boolean(openJournal && openEarliestBuyDate && date < openEarliestBuyDate);
 
-    if (openJournal && !isSellBeforeOpenEntry) {
+    if (openJournal && !isBeforeOpenEntry) {
       const upd = ensureOpenUpdate(openJournal);
       upd.addedTransactions.push({
         id: `tx-kite-${tradeId || `${sym}-${Date.now().toString(36)}-${upd.addedTransactions.length}`}`,

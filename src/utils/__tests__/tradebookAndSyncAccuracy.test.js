@@ -208,4 +208,38 @@ describe('Tradebook & Kite MCP Sync Accuracy', () => {
     expect(run2.stats.skippedOrphanExits).toBe(1);
     expect(getJournalOpenQty(run2.journals[0])).toBe(10);
   });
+
+  it('never steals an older historical Buy into a newer Open position when importing a wider date range', () => {
+    // Run 1: narrower window has a newer Open Buy on 2026-06-15
+    const run1 = reconcileKiteSync({
+      existingJournals: [],
+      trades: [
+        { trade_id: 'B2', order_id: 'O2', tradingsymbol: 'LIQUIDCASE', transaction_type: 'BUY', quantity: 100, average_price: 110, fill_timestamp: '2026-06-15 10:00:00' },
+      ],
+      excludeEtfs: false,
+      syncDate: '2026-12-23',
+    });
+
+    // Run 2: wider window adds an earlier April round-trip (Buy 50 @ 100, Sell 50 @ 105 -> +250 profit)
+    const run2 = reconcileKiteSync({
+      existingJournals: run1.journals,
+      trades: [
+        { trade_id: 'B1', order_id: 'O1', tradingsymbol: 'LIQUIDCASE', transaction_type: 'BUY', quantity: 50, average_price: 100, fill_timestamp: '2026-04-10 10:00:00' },
+        { trade_id: 'S1', order_id: 'O1S', tradingsymbol: 'LIQUIDCASE', transaction_type: 'SELL', quantity: 50, average_price: 105, fill_timestamp: '2026-04-20 10:00:00' },
+        { trade_id: 'B2', order_id: 'O2', tradingsymbol: 'LIQUIDCASE', transaction_type: 'BUY', quantity: 100, average_price: 110, fill_timestamp: '2026-06-15 10:00:00' },
+      ],
+      excludeEtfs: false,
+      syncDate: '2026-12-23',
+    });
+
+    expect(run2.stats.createdClosed).toBe(1);
+    expect(run2.stats.mergedIntoOpen).toBe(0);
+    expect(run2.stats.skippedOrphanExits).toBe(0);
+    expect(run2.stats.skippedDuplicates).toBe(1);
+
+    const closed = run2.journals.find((j) => j.isClosed);
+    const open = run2.journals.find((j) => !j.isClosed);
+    expect(closed.realizedPnL).toBeCloseTo(250, 2);
+    expect(getJournalOpenQty(open)).toBe(100);
+  });
 });

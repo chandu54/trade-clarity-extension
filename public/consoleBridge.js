@@ -54,29 +54,27 @@
     let fromDate = '';
     let toDate = '';
 
-    // 1. Prefer the exact query params from Console's own tradebook XHR/fetch call
+    // 1. Read the currently visible Date range input first (e.g. "2026-06-01 ~ 2026-12-23")
+    const inputs = Array.from(document.querySelectorAll('input'));
+    for (const inp of inputs) {
+      const val = String(inp.value || '');
+      const match = val.match(/(\d{4}-\d{2}-\d{2})\s*[~to]+\s*(\d{4}-\d{2}-\d{2})/i);
+      if (match) {
+        fromDate = match[1];
+        toDate = match[2];
+        break;
+      }
+    }
+
+    // 2. Merge segment/tradingsymbol (and fallback dates) from Console's own tradebook XHR/fetch call
     if (lastTradebookApiUrl) {
       try {
         const u = new URL(lastTradebookApiUrl);
         segment = u.searchParams.get('segment') || segment;
         tradingsymbol = u.searchParams.get('tradingsymbol') || '';
-        fromDate = u.searchParams.get('from_date') || '';
-        toDate = u.searchParams.get('to_date') || '';
+        if (!fromDate) fromDate = u.searchParams.get('from_date') || '';
+        if (!toDate) toDate = u.searchParams.get('to_date') || '';
       } catch (_e) {}
-    }
-
-    // 2. Fallback: read the visible Date range input (e.g. "2026-06-01 ~ 2026-12-23")
-    if (!fromDate || !toDate) {
-      const inputs = Array.from(document.querySelectorAll('input'));
-      for (const inp of inputs) {
-        const val = String(inp.value || '');
-        const match = val.match(/(\d{4}-\d{2}-\d{2})\s*[~to]+\s*(\d{4}-\d{2}-\d{2})/i);
-        if (match) {
-          fromDate = match[1];
-          toDate = match[2];
-          break;
-        }
-      }
     }
 
     // 3. Fallback: read visible segment select
@@ -100,6 +98,20 @@
     return { segment, tradingsymbol, fromDate, toDate, csrf };
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function parseConsoleJsonResponse(text) {
+    const trimmed = String(text || '').trimStart();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch (_e) {
+      return null;
+    }
+  }
+
   async function fetchFullTradebookCsv() {
     const { segment, tradingsymbol, fromDate, toDate, csrf } = readQueryFromPage();
     if (!fromDate || !toDate) {
@@ -115,31 +127,49 @@
     url.searchParams.set('format', 'csv');
     if (csrf) url.searchParams.set('csrf', csrf);
 
-    const res = await fetch(url.toString(), {
-      method: 'GET',
-      credentials: 'include',
-      headers: csrf ? { 'X-CSRFToken': csrf } : {},
-    });
+    const maxAttempts = 5;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const res = await fetch(url.toString(), {
+        method: 'GET',
+        credentials: 'include',
+        headers: csrf ? { 'X-CSRFToken': csrf } : {},
+      });
 
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      emitError(`Console CSV download failed (HTTP ${res.status}): ${body.slice(0, 140)}`);
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        emitError(`Console CSV download failed (HTTP ${res.status}): ${body.slice(0, 140)}`);
+        return;
+      }
+
+      const ct = String(res.headers.get('content-type') || '').toLowerCase();
+      const text = await res.text();
+      if (!text || !text.trim() || ct.includes('text/html') || looksLikeHtml(text)) {
+        emitError(`Console returned non-CSV response (${ct || 'unknown'}). Please refresh Console and try again.`);
+        return;
+      }
+
+      // Console queues report generation for new date windows and returns JSON { data: { state: "PENDING" } }
+      const jsonObj = ct.includes('application/json') ? (parseConsoleJsonResponse(text) || {}) : parseConsoleJsonResponse(text);
+      if (jsonObj) {
+        const stateStr = String(jsonObj?.data?.state || jsonObj?.state || jsonObj?.status || '').toUpperCase();
+        const isPending = /PENDING|PROCESSING|QUEUED|IN_PROGRESS/.test(stateStr) || /pending|processing/i.test(text);
+        if (isPending && attempt < maxAttempts) {
+          await sleep(1200);
+          continue;
+        }
+        const msg = jsonObj?.message || jsonObj?.error || (isPending ? 'Console report is still generating. Please retry in a moment.' : 'Console returned JSON instead of CSV.');
+        emitError(msg);
+        return;
+      }
+
+      emitCapture({
+        kind: 'csv',
+        url: url.toString(),
+        csvText: text,
+        capturedAt: Date.now(),
+      });
       return;
     }
-
-    const ct = String(res.headers.get('content-type') || '').toLowerCase();
-    const text = await res.text();
-    if (!text || !text.trim() || ct.includes('text/html') || looksLikeHtml(text)) {
-      emitError(`Console returned non-CSV response (${ct || 'unknown'}). Please refresh Console and try again.`);
-      return;
-    }
-
-    emitCapture({
-      kind: 'csv',
-      url: url.toString(),
-      csvText: text,
-      capturedAt: Date.now(),
-    });
   }
 
   // Passively track Console's own tradebook XHR/fetch URLs to mirror exact segment/date/csrf

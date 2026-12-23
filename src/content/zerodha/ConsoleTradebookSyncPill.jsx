@@ -15,41 +15,67 @@ export default function ConsoleTradebookSyncPill() {
   const runImportPayload = (payload) => {
     setIsSending(true);
     setFeedback(null);
-    chrome.runtime.sendMessage(
-      {
-        action: 'CONSOLE_TRADEBOOK_IMPORT',
-        payload: {
-          kind: payload.kind,
-          csvText: payload.csvText || null,
-          base64: payload.base64 || null,
-          rows: payload.rows || null,
-          country: 'IN',
-          defaultRiskPct: 0.05,
-          excludeEtfs: false,
-        },
-      },
-      (res) => {
-        setIsSending(false);
-        if (chrome.runtime.lastError || !res?.success) {
-          setFeedback({
-            type: 'error',
-            text: chrome.runtime.lastError?.message || res?.error || 'Failed to import Console Tradebook.',
-          });
-          return;
-        }
-        const s = res.stats || {};
-        const parts = [];
-        if (s.createdOpen > 0) parts.push(`+${s.createdOpen} Open`);
-        if (s.createdClosed > 0) parts.push(`+${s.createdClosed} Closed`);
-        if (s.mergedIntoOpen > 0) parts.push(`${s.mergedIntoOpen} Updated`);
-        if (s.skippedDuplicates > 0) parts.push(`${s.skippedDuplicates} duplicates skipped`);
-        if (s.skippedOrphanExits > 0) parts.push(`${s.skippedOrphanExits} pre-window sells skipped`);
-        setFeedback({
-          type: 'success',
-          text: parts.length > 0 ? `Console Import: ${parts.join(' · ')}` : 'Already up to date (all trades imported).',
-        });
+
+    const formatSendError = (msg) => {
+      const s = String(msg || '');
+      if (/receiving end does not exist|extension context invalidated/i.test(s)) {
+        return 'Extension was updated — refresh this tab (F5) and click Send Tradebook again.';
       }
-    );
+      return s || 'Failed to import Console Tradebook.';
+    };
+
+    if (typeof chrome === 'undefined' || !chrome.runtime?.id || typeof chrome.runtime?.sendMessage !== 'function') {
+      setIsSending(false);
+      setFeedback({
+        type: 'error',
+        text: 'Extension was updated — refresh this tab (F5) and click Send Tradebook again.',
+      });
+      return;
+    }
+
+    try {
+      chrome.runtime.sendMessage(
+        {
+          action: 'CONSOLE_TRADEBOOK_IMPORT',
+          payload: {
+            kind: payload.kind,
+            csvText: payload.csvText || null,
+            base64: payload.base64 || null,
+            rows: payload.rows || null,
+            country: 'IN',
+            defaultRiskPct: 0.05,
+            excludeEtfs: false,
+          },
+        },
+        (res) => {
+          setIsSending(false);
+          if (chrome.runtime.lastError || !res?.success) {
+            setFeedback({
+              type: 'error',
+              text: formatSendError(chrome.runtime.lastError?.message || res?.error),
+            });
+            return;
+          }
+          const s = res.stats || {};
+          const parts = [];
+          if (s.createdOpen > 0) parts.push(`+${s.createdOpen} Open`);
+          if (s.createdClosed > 0) parts.push(`+${s.createdClosed} Closed`);
+          if (s.mergedIntoOpen > 0) parts.push(`${s.mergedIntoOpen} Updated`);
+          if (s.skippedDuplicates > 0) parts.push(`${s.skippedDuplicates} duplicates skipped`);
+          if (s.skippedOrphanExits > 0) parts.push(`${s.skippedOrphanExits} pre-window sells skipped`);
+          setFeedback({
+            type: 'success',
+            text: parts.length > 0 ? `Console Import: ${parts.join(' · ')}` : 'Already up to date (all trades imported).',
+          });
+        }
+      );
+    } catch (err) {
+      setIsSending(false);
+      setFeedback({
+        type: 'error',
+        text: formatSendError(err?.message),
+      });
+    }
   };
 
   useEffect(() => {
