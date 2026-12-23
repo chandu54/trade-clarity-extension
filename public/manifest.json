@@ -2,12 +2,14 @@
   "name": "TradeClarity.market",
   "description": "Professional swing trading research terminal. Organize watchlists weekly, quantify setups, Journaling and get AI insights.",
   "author": "TradeClarity Team",
-  "version": "3.4.4",
+  "version": "3.5.0",
   "manifest_version": 3,
   "permissions": [
     "storage",
     "unlimitedStorage",
-    "alarms"
+    "alarms",
+    "identity",
+    "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
     "https://query1.finance.yahoo.com/*",
@@ -24,7 +26,8 @@
     "https://api.nasdaq.com/*",
     "https://news.google.com/*",
     "https://chartink.com/*",
-    "https://api.kite.trade/*"
+    "https://api.kite.trade/*",
+    "https://mcp.kite.trade/*"
   ],
   "action": {
     "default_title": "Open TradeClarity.market",
@@ -70,6 +73,16 @@
       ],
       "world": "MAIN",
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://console.zerodha.com/*"
+      ],
+      "js": [
+        "consoleBridge.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
     }
   ],
   "web_accessible_resources": [
@@ -77,7 +90,8 @@
       "resources": [
         "content.css",
         "dashboard.html",
-        "zerodhaBridge.js"
+        "zerodhaBridge.js",
+        "consoleBridge.js"
       ],
       "matches": [
         "*://*.tradingview.com/*",

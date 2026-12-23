@@ -1,4 +1,4 @@
-# TradeClarity.market
+# TradeClarity.market (v3.5.0)
 
 **Your disciplined path to smarter trades.**
 
@@ -48,12 +48,18 @@ An automated scanning engine that eliminates repetitive manual scanning and spre
 
 ### 📊 3. Trading Journal (`JournalView`)
 A comprehensive execution ledger and risk management platform:
-- **Position Ledger**: Custom table view tracking Planned, Open, Scaled, and Closed trades.
-- **P&L & Return Metrics**: Live floating P&L for active trades and locked-in realized P&L and holding days for closed trades.
-- **Automated Broker Import**: Drag and drop Zerodha Tradebook or Zerodha Tax P&L files (`.xlsx`, `.csv`) with automatic FIFO position matching, realized P&L calculation, and Liquid ETF filtering (`LIQUIDCASE`, `LIQUIDBEES`).
+- **Position Ledger**: Custom table view tracking Planned, Open, Scaled, and Closed trades with automatic **Moving Average Ribbon backfill** (`5 / 10 / 21 / 50 / 200` MAs) computed from 1-year daily bars for any symbol not already in your Watchlist DB.
+- **P&L, Expectancy & Return Metrics**: Live floating P&L for active trades, locked-in realized P&L and holding days for closed trades, **Expectancy · R:R** KPI (`Avg R / trade`, payoff ratio, win rate, and net R), and **Snapshot** position size & value showing capital deployed for both open and closed trades.
+- **Live Kite MCP Sync (v3.5.0)**: Connect securely to Zerodha's hosted **Kite MCP** (`https://mcp.kite.trade/mcp`) via OAuth 2.1 + PKCE from the **Journal → Import Trades → Kite MCP Live Sync** tab, the floating **Sync to TradeClarity** pill on `kite.zerodha.com`, or the Watchlist sidecar header.
+  - Fetches same-day trades (`orders.all_trades`), open positions (`portfolio.positions`), holdings (`portfolio.holdings`), and active GTT orders (`gtt.list`).
+  - Automatically groups split fills by `Order ID`, matches orphan/sell-only intraday exits against Kite holdings/positions average cost, and trails Stop Losses from active GTT triggers (single-leg or two-leg OCO).
+  - Includes a **3-hour silent auto-sync** while Kite is open.
+- **1-Click Console Tradebook Sync (v3.5.0)**: On `console.zerodha.com/reports/tradebook`, click **Send Tradebook** to fetch every row across all pages **strictly in memory** (zero files downloaded to disk, no `downloads` permission needed) using Console's active date window and CSRF session.
+- **Smart Deduplication & Liquid ETF Toggle (v3.5.0)**: Cross-source idempotent matching by `trade_id` and `order_id` prevents duplicate rows and phantom open positions between Console Tradebook and Kite MCP. **Liquid ETFs** (`LIQUIDCASE`, `LIQUIDBEES`, etc.) are always imported and toggled live from the top **Liquid ETFs: OFF / ON** button in the Journal header bar.
+- **Automated File Import**: Drag and drop Zerodha Tradebook or Zerodha Tax P&L files (`.xlsx`, `.csv`) with automatic FIFO position matching and realized P&L calculation.
 - **Position Sizing Calculator**: Input total account capital and risk percentage (0.5%, 1%, 2%) to automatically compute max share quantity and defensive risk exposure.
 - **Scale-In / Pyramiding Support**: Log multi-transaction add-ons or partial exits with automated weighted average entry price calculation.
-- **Executive System Analytics**: Track your statistical edge with **Win Rate %**, **Profit Factor**, **Expectancy**, **Average Winner vs. Loser**, **R-Multiple distribution**, and equity curves plotted against Nifty 50 or S&P 500 benchmarks.
+- **Executive System Analytics**: Track your statistical edge with **Win Rate %**, **Profit Factor**, **Avg Risk:Reward**, **Avg R / Trade**, **Net R-Multiple**, and equity curves plotted against Nifty 50 or S&P 500 benchmarks.
 
 ---
 

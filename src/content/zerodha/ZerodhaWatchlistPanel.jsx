@@ -10,6 +10,7 @@ import {
   isContextInvalidError,
 } from '../../utils/stockAnalysisApi';
 import { formatSectionTitle } from '../../utils/paramUtils';
+import { triggerKiteJournalSync } from '../../services/kiteSyncAction';
 
 const FLAG_COLOR_MAP = {
   red: '#ef4444',
@@ -109,7 +110,29 @@ export default function ZerodhaWatchlistPanel({
     return 'red';
   });
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSyncingKite, setIsSyncingKite] = useState(false);
+  const [kiteSyncNotice, setKiteSyncNotice] = useState(null);
   const isRefreshingRef = useRef(false);
+
+  useEffect(() => {
+    if (!kiteSyncNotice) return;
+    const t = setTimeout(() => setKiteSyncNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [kiteSyncNotice]);
+
+  const handleSyncKiteToJournal = useCallback(async () => {
+    if (isSyncingKite) return;
+    setIsSyncingKite(true);
+    setKiteSyncNotice(null);
+    try {
+      const res = await triggerKiteJournalSync({ country: 'IN', defaultRiskPct: 0.05, excludeEtfs: true });
+      setKiteSyncNotice({ type: 'success', text: res.summaryText });
+    } catch (err) {
+      setKiteSyncNotice({ type: 'error', text: err?.message || 'Kite sync failed' });
+    } finally {
+      setIsSyncingKite(false);
+    }
+  }, [isSyncingKite]);
   const attemptedSymbolsRef = useRef(new Set());
   const [liveQuotes, setLiveQuotes] = useState({});
   const [watchlistEarnings, setWatchlistEarnings] = useState({});
@@ -1385,6 +1408,59 @@ export default function ZerodhaWatchlistPanel({
                 </div>
               )}
 
+              {/* Sync Kite Open Positions, Holdings & GTT SLs to Journal */}
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={handleSyncKiteToJournal}
+                title={isSyncingKite ? 'Syncing Kite to Journal...' : 'Sync Kite Open Positions, Holdings & GTT SLs'}
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  minWidth: '24px',
+                  maxWidth: '24px',
+                  minHeight: '24px',
+                  maxHeight: '24px',
+                  borderRadius: '5px',
+                  background: '#1c2233',
+                  border: isSyncingKite ? '1px solid #10b981' : '1px solid rgba(16, 185, 129, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: isSyncingKite ? 'wait' : 'pointer',
+                  boxSizing: 'border-box',
+                  padding: 0,
+                  transition: 'all 0.15s ease',
+                  color: '#10b981',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = '#17352c';
+                  e.currentTarget.style.borderColor = '#10b981';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = '#1c2233';
+                  e.currentTarget.style.borderColor = isSyncingKite ? '#10b981' : 'rgba(16, 185, 129, 0.35)';
+                }}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    display: 'block',
+                    animation: isSyncingKite ? 'tc-spin 0.75s linear infinite' : 'none',
+                    transformOrigin: 'center center',
+                  }}
+                >
+                  <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
+                </svg>
+              </div>
+
               {/* Hyperlink Button: Open Current Viewing Symbol in TradeClarity Extension */}
               <div
                 role="button"
@@ -1461,6 +1537,33 @@ export default function ZerodhaWatchlistPanel({
               </div>
             </div>
           </div>
+
+          {kiteSyncNotice && (
+            <div
+              style={{
+                padding: '5px 10px',
+                fontSize: '11px',
+                fontWeight: 600,
+                background: kiteSyncNotice.type === 'error' ? 'rgba(127, 29, 29, 0.9)' : 'rgba(6, 78, 59, 0.9)',
+                color: kiteSyncNotice.type === 'error' ? '#fecaca' : '#a7f3d0',
+                borderBottom: '1px solid #2a2e39',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '6px',
+              }}
+            >
+              <span>{kiteSyncNotice.text}</span>
+              <span
+                role="button"
+                tabIndex={0}
+                onClick={() => setKiteSyncNotice(null)}
+                style={{ cursor: 'pointer', opacity: 0.75, fontWeight: 800 }}
+              >
+                ×
+              </span>
+            </div>
+          )}
 
           {/* COMPACT & ELEGANT CONTROLS STRIP */}
           <div

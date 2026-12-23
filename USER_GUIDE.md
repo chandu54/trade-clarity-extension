@@ -371,8 +371,6 @@ Once the correct symbol is detected, you can input your trade plan:
 
 ---
 
-## 12. Market Pulse Guide
-
 ## 12. Zerodha Kite Seamless Watchlist Integration
 
 TradeClarity delivers institutional-grade charting workflows directly inside **Zerodha Kite** (`kite.zerodha.com`). By combining an automated in-chart sidecar watchlist with a floating, draggable metrics dock, you can scan, review, and execute setups on your broker charts without context switching.
@@ -482,8 +480,6 @@ At the bottom of the Snapshot page, the system displays the **Technical Thesis**
 
 ---
 
-## 13. Trading Journal Guide
-
 ## 14. Trading Journal Guide
 
 A professional trading journal enforces discipline. Recording your setups, risk-reward parameters, and scaling points prevents impulsive decisions, provides audit trails, and lets you calculate performance stats objectively. Treating trading as a business requires tracking every unit of risk and analyzing your performance parameters over time.
@@ -496,14 +492,22 @@ The position ledger is your central trade database. It displays all open, closed
 - **Real-time P&L**: Computes floating profit/loss for open positions based on live index price ticks, and locks in realized P&L when a trade status is changed to "Closed".
 - **Search & Filter**: Search for trades instantly by symbol or text in notes, and filter trades by status (Open, Closed, Scaled, Planned) or strategies (e.g. Pullback, Breakout).
 
-### 📥 Auto-Importing Trades (Zerodha, Drag & Drop, Excel/CSV)
+### 📥 Auto-Importing & Live Syncing Trades (Kite MCP, Console Tradebook & Files)
 
-Quickly populate your journal by importing executions and tax P&L statements without manual data entry.
+Quickly populate your journal with zero manual entry using live broker sync or file import:
 
-- **Drag & Drop Upload**: Drag any Zerodha Tradebook, Zerodha Tax P&L Statement, or broker export file (`.xlsx`, `.xls`, `.csv`, `.txt`) directly onto the upload zone, or click to select from your file browser.
-- **Broker Support & Intelligence**: Auto-detects Zerodha Tax P&L summary sheets, Zerodha Tradebook executions, or general broker CSVs. Automatically groups buy and sell trades using FIFO position matching.
-- **Trade Status Intelligence**: Positions with 0 open quantity are automatically identified as **Closed** with locked realized P&L and holding days, while remaining open shares are imported as **Active**.
-- **Exclude Liquid ETFs**: Enable the _Exclude Liquid ETFs (LIQUIDCASE)_ checkbox to filter out cash liquid funds (LIQUIDCASE, LIQUIDBEES, ICICILIQ, etc.) from importing into your stock journal.
+- **Kite MCP Live Sync (New in v3.5.0)**:
+  - Authenticate securely via OAuth 2.1 + PKCE against Zerodha's hosted **Kite MCP** (`mcp.kite.trade`) from **Journal → Import Trades → Kite MCP Live Sync**, the floating **Sync to TradeClarity** pill on `kite.zerodha.com`, or the Watchlist sidecar header.
+  - Pulls same-day executed trades (`orders.all_trades`), open positions (`portfolio.positions`), holdings (`portfolio.holdings`), and active GTT stop-loss orders (`gtt.list`).
+  - Automatically collapses split exchange fills sharing the same `Order ID`, pairs sell-only/intraday exits against Kite's average cost basis so phantom `₹0`-entry profits are never created, and updates trailing Stop Losses from active GTT orders (single-leg or two-leg OCO).
+  - Runs a **silent background auto-sync once every 3 hours** while Kite is open.
+- **1-Click Console Tradebook Sync (New in v3.5.0)**:
+  - Open `console.zerodha.com/reports/tradebook`, choose your date range, and click the floating **Send Tradebook** button.
+  - Fetches every row across all pages **strictly in memory** via Console's authenticated API (zero files saved to your Downloads folder and no `downloads` permission required).
+- **Drag & Drop File Upload**: Drag any Zerodha Tradebook, Zerodha Tax P&L Statement, or broker export file (`.xlsx`, `.xls`, `.csv`, `.txt`) directly onto the upload zone, or click to select from your file browser.
+- **Smart Cross-Source Deduplication**: Tracks unique `trade_id` and `order_id` values across Console Tradebook and Kite MCP so re-syncing never duplicates trades or re-opens closed positions. Pre-window sells without matching buy cost are safely skipped and reported in the sync toast.
+- **Liquid ETFs Header Toggle (New in v3.5.0)**: Cash liquid ETFs (`LIQUIDCASE`, `LIQUIDBEES`, `ICICILIQ`, etc.) are always imported and stored. Use the **Liquid ETFs: OFF / ON** button in the top Journal header bar to instantaneously include or exclude them from P&L, KPIs, and Analytics for your selected date range.
+- **Automatic MA Backfill & Expectancy KPI (New in v3.5.0)**: Missing Moving Average ribbons (`5 / 10 / 21 / 50 / 200`) are backfilled automatically in the Journal grid from 1-year daily bars. The **Expectancy · R:R** card highlights **Avg R per trade** alongside payoff ratio, win rate, and net R-multiple.
 - **Interactive Preview & Customization**: Review matched positions in a spacious 1280px grid, adjust initial stop loss levels or setup tags inline, and use _Select All_ or _Clear Selection_ controls before saving.
 
 ### 📝 Creating & Editing Trades (Form Fields)
@@ -537,10 +541,11 @@ Professional traders scale their trades. The journal supports managing multiple 
 
 ### 🖼️ Visual Candlesticks (Snapshot Tab)
 
-A visual overview gallery of all open positions.
+A visual overview gallery of open and closed positions.
 
-- **Price Chart Overlays**: Displays active positions as mini candlestick charts.
-- **Technical Reference Levels**: Plots three key horizontal lines representing your trade parameters: **Entry Price (Blue)**, **Stop Loss (Red)**, and **Target Price (Green)**.
+- **Price Chart Overlays**: Displays positions as mini candlestick charts.
+- **Technical Reference Levels**: Plots horizontal reference lines for **Entry Price (Blue)**, **Stop Loss (Red)**, and **Target / Exit Price (Green / Yellow)**.
+- **Position Size & Value**: Displays capital deployed and `%` of account capital accurately for both active (open qty × live price) and closed trades (traded qty × entry price).
 - **Distance Stats**: Displays real-time percentages indicating how far the current price is from your stop-loss or target, giving you a clear visual of trade progression.
 
 ### 📈 Auditing Performance Edge (Analytics Tab)
@@ -553,8 +558,6 @@ An analytical dashboard to audit your system edge.
 - **Benchmark Comparison**: Plots your equity curve directly against indices (Nifty 50 or S&P 500) to confirm if you are outperforming the market index.
 
 ---
-
-## 14. AI Settings & Prompt Library
 
 ## 15. AI Settings & Prompt Library
 
@@ -604,8 +607,6 @@ The mini editor allows you to type custom analysis instructions. To inject real-
 - **Delete (🗑️)**: Safely delete custom strategies. Active defaults are protected to prevent accidental deletion.
 
 ---
-
-## 15. IPO Master Radar (1-Year Master Record & Discovery)
 
 ## 16. IPO Master Radar (1-Year Master Record & Discovery)
 

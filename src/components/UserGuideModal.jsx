@@ -62,7 +62,7 @@ export default function UserGuideModal({
       isOpen={isOpen}
       onClose={onClose}
       title="User Manual"
-      subtitle="Mastering your swing trading process with TradeClarity.market"
+      subtitle="v3.5.0 · Mastering your swing trading process with TradeClarity.market"
       className="modal-user-guide"
     >
       <div className="modal-body user-guide-body user-guide-layout">
@@ -1169,25 +1169,25 @@ export default function UserGuideModal({
                 </ul>
               </Section>
 
-              <Section title="3. Auto-Importing Trades (Zerodha, Drag & Drop, Excel/CSV)" icon="📥">
+              <Section title="3. Auto-Importing & Live Sync (Kite MCP, Console & Files)" icon="📥">
                 <p>
-                  Quickly populate your journal by importing executions and tax P&L statements without manual data entry.
+                  Populate your journal with zero manual entry using live broker sync or file upload:
                 </p>
                 <ul className="guide-list">
                   <li>
-                    <strong>Drag & Drop Upload:</strong> Drag any Zerodha Tradebook, Zerodha Tax P&L Statement, or broker export file (.xlsx, .xls, .csv, .txt) directly onto the upload zone, or click to select from your file browser.
+                    <strong>Kite MCP Live Sync (v3.5.0):</strong> Connect securely via OAuth 2.1 + PKCE to Zerodha's hosted <strong>Kite MCP</strong> from <em>Journal → Import Trades → Kite MCP Live Sync</em>, the floating <strong>Sync to TradeClarity</strong> pill on <code>kite.zerodha.com</code>, or the Watchlist header. Syncs today's trades, open positions, holdings, and active GTT stop-loss orders, with a silent auto-sync every 3 hours while Kite is open.
                   </li>
                   <li>
-                    <strong>Broker Support & Intelligence:</strong> Auto-detects Zerodha Tax P&L summary sheets, Zerodha Tradebook executions, or general broker CSVs. Automatically groups buy and sell trades using FIFO position matching.
+                    <strong>1-Click Console Tradebook Sync (v3.5.0):</strong> Open <code>console.zerodha.com/reports/tradebook</code>, choose your date range, and click <strong>Send Tradebook</strong>. All rows across every page are fetched <strong>strictly in memory</strong> with zero files saved to Downloads.
                   </li>
                   <li>
-                    <strong>Trade Status Intelligence:</strong> Positions with 0 open quantity are automatically identified as <strong>Closed</strong> with locked realized P&L and holding days, while remaining open shares are imported as <strong>Active</strong>.
+                    <strong>Smart Grouping & Deduplication:</strong> Split fills sharing an <code>Order ID</code> are collapsed into one logical order, sell-only/orphan intraday exits are paired with Kite average cost basis, and cross-source <code>trade_id</code> / <code>order_id</code> checks prevent duplicates.
                   </li>
                   <li>
-                    <strong>Exclude Liquid ETFs:</strong> Enable the <em>Exclude Liquid ETFs (LIQUIDCASE)</em> checkbox to filter out cash liquid funds (LIQUIDCASE, LIQUIDBEES, ICICILIQ, etc.) from importing into your stock journal.
+                    <strong>Liquid ETFs Toggle (v3.5.0):</strong> Cash liquid ETFs (<code>LIQUIDCASE</code>, <code>LIQUIDBEES</code>, etc.) are always imported and toggled live from the <strong>Liquid ETFs: OFF / ON</strong> pill in the top Journal header bar.
                   </li>
                   <li>
-                    <strong>Interactive Preview & Customization:</strong> Review matched positions in a spacious 1280px grid, adjust initial stop loss levels or setup tags inline, and use <em>Select All</em> or <em>Clear Selection</em> controls before saving.
+                    <strong>Drag & Drop Upload:</strong> Still supports any Zerodha Tradebook, Tax P&amp;L Statement, or broker CSV/XLSX export directly with FIFO position matching and inline stop-loss review.
                   </li>
                 </ul>
               </Section>
@@ -1266,17 +1266,17 @@ export default function UserGuideModal({
 
               <Section title="6. Visual Candlesticks (Snapshot Tab)" icon="🖼️">
                 <p>
-                  A visual overview gallery of all open positions.
+                  A visual overview gallery of open and closed positions.
                 </p>
                 <ul className="guide-list">
                   <li>
-                    <strong>Price Chart Overlays:</strong> Displays active positions as mini candlestick charts.
+                    <strong>Price Chart Overlays:</strong> Displays positions as mini candlestick charts with Entry, Stop Loss, and Exit/Target lines.
                   </li>
                   <li>
-                    <strong>Technical Reference Levels:</strong> Plots three key horizontal lines representing your trade parameters: <strong>Entry Price (Blue)</strong>, <strong>Stop Loss (Red)</strong>, and <strong>Target Price (Green)</strong>.
+                    <strong>Position Size &amp; Value:</strong> Shows actual capital deployed and % of account capital for both open and closed trades.
                   </li>
                   <li>
-                    <strong>Distance Stats:</strong> Displays real-time percentages indicating how far the current price is from your stop-loss or target, giving you a clear visual of trade progression.
+                    <strong>Distance Stats:</strong> Displays real-time percentages indicating how far price is from your stop-loss or target.
                   </li>
                 </ul>
               </Section>
@@ -1287,16 +1287,16 @@ export default function UserGuideModal({
                 </p>
                 <ul className="guide-list">
                   <li>
-                    <strong>Win Rate & Profit Factor:</strong> Win Rate calculates the percentage of closed positions that resulted in profits. Profit Factor is the ratio of gross gains to gross losses. A value above 1.5 indicates a highly profitable strategy.
+                    <strong>Win Rate, Profit Factor &amp; Expectancy:</strong> Standard tab shows <strong>Expectancy · R:R</strong> (Avg R per trade, payoff ratio, win rate, and net R) right alongside Profit Factor and total P&amp;L.
                   </li>
                   <li>
-                    <strong>R-Multiple Metrics:</strong> Measures your returns in units of risk (R). A trade that returns 2R means your gain was 2 times your initial dollar risk. The analytics tab aggregates total R-Multiple returns to measure the efficiency of your risk management.
+                    <strong>Automatic MA Backfill:</strong> The Journal grid automatically backfills <code>5 / 10 / 21 / 50 / 200</code> Moving Average ribbons from 1-year daily bars for any symbol not already in your Watchlist DB.
                   </li>
                   <li>
-                    <strong>Performance Curve:</strong> A line graph charting your account equity over time.
+                    <strong>R-Multiple Metrics:</strong> Measures returns in units of risk (R). Analytics displays Avg Risk:Reward, Avg R / Trade, and Net R-Multiple.
                   </li>
                   <li>
-                    <strong>Benchmark Comparison:</strong> Plots your equity curve directly against indices (Nifty 50 or S&P 500) to confirm if you are outperforming the market index.
+                    <strong>Performance Curve &amp; Benchmark Comparison:</strong> Plots your equity curve directly against indices (Nifty 50 or S&amp;P 500) to confirm outperformance.
                   </li>
                 </ul>
               </Section>

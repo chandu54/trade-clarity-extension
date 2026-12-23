@@ -2,12 +2,15 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import TradeClarityWidget from './TradeClarityWidget';
 import ZerodhaIntegration from './zerodha/ZerodhaIntegration';
-import { isZerodhaChartWindow } from './zerodha/kiteSymbolNavigator';
+import ZerodhaQuickSyncPill from './zerodha/ZerodhaQuickSyncPill';
+import ConsoleTradebookSyncPill from './zerodha/ConsoleTradebookSyncPill';
+import { isZerodhaChartWindow, isZerodhaSyncPage, isConsoleTradebookPage } from './zerodha/kiteSymbolNavigator';
 // Import main CSS file so Tailwind classes get bundled into content.css
 import '../styles.css'; 
 
 const MOUNT_POINT_ID = 'trade-clarity-shadow-host';
 let reactRoot = null;
+let mountedMode = null; // 'chart' | 'sync_pill' | 'widget'
 
 function cleanupZerodha() {
   const host = document.getElementById(MOUNT_POINT_ID);
@@ -27,20 +30,24 @@ function cleanupZerodha() {
   document.body.style.marginRight = '';
   document.body.style.width = '';
   document.body.style.maxWidth = '';
+  mountedMode = null;
 }
 
 function injectWidget() {
   if (document.getElementById(MOUNT_POINT_ID)) return;
 
   const isZerodha = typeof window !== 'undefined' && window.location.hostname.includes('zerodha.com');
+  const onChart = isZerodha && isZerodhaChartWindow();
+  const onSyncPage = isZerodha && !onChart && isZerodhaSyncPage();
+  const onConsolePage = isZerodha && !onChart && isConsoleTradebookPage();
 
-  // If on Zerodha but NOT in an external popout chart window (e.g. /holdings, /dashboard, /positions), do NOT inject!
-  if (isZerodha && !isZerodhaChartWindow()) {
+  // If on Zerodha but neither chart window, Kite page, nor Console page, do NOT inject!
+  if (isZerodha && !onChart && !onSyncPage && !onConsolePage) {
     return;
   }
 
-  // Inject side-by-side docking layout styles into light DOM document head (scoped strictly to layout containers)
-  if (isZerodha && !document.getElementById('tc-zerodha-layout-style')) {
+  // Inject side-by-side docking layout styles ONLY for Kite chart windows
+  if (onChart && !document.getElementById('tc-zerodha-layout-style')) {
     // Side-by-side dock layout style: shrinks Kite's body and chart canvas so TradeClarity sits side-by-side
     const initialWidth = localStorage.getItem('tc_zerodha_panel_width') || '320';
     const layoutStyle = document.createElement('style');
@@ -136,7 +143,12 @@ function injectWidget() {
     z-index: 2147483647; /* Max Z-Index */
     pointer-events: none; 
   `;
-  document.body.appendChild(host);
+  // Attach to <html> for floating sync pills so SPA body re-renders never wipe them
+  if ((onSyncPage || onConsolePage) && document.documentElement) {
+    document.documentElement.appendChild(host);
+  } else {
+    document.body.appendChild(host);
+  }
 
   // 2. Attach Shadow DOM (Open mode allows us to inspect it if needed)
   const shadow = host.attachShadow({ mode: 'open' });
@@ -159,7 +171,19 @@ function injectWidget() {
 
   // 5. Mount React
   reactRoot = createRoot(rootElement);
-  reactRoot.render(isZerodha ? <ZerodhaIntegration /> : <TradeClarityWidget />);
+  if (onChart) {
+    mountedMode = 'chart';
+    reactRoot.render(<ZerodhaIntegration />);
+  } else if (onSyncPage) {
+    mountedMode = 'sync_pill';
+    reactRoot.render(<ZerodhaQuickSyncPill />);
+  } else if (onConsolePage) {
+    mountedMode = 'console_pill';
+    reactRoot.render(<ConsoleTradebookSyncPill />);
+  } else {
+    mountedMode = 'widget';
+    reactRoot.render(<TradeClarityWidget />);
+  }
 }
 
 function checkAndManageWidget() {
@@ -167,9 +191,15 @@ function checkAndManageWidget() {
 
   if (isZerodha) {
     const onChart = isZerodhaChartWindow();
-    if (!onChart) {
+    const onSyncPage = !onChart && isZerodhaSyncPage();
+    const onConsolePage = !onChart && isConsoleTradebookPage();
+    if (!onChart && !onSyncPage && !onConsolePage) {
       cleanupZerodha();
       return;
+    }
+    const desiredMode = onChart ? 'chart' : onSyncPage ? 'sync_pill' : 'console_pill';
+    if (document.getElementById(MOUNT_POINT_ID) && mountedMode !== desiredMode) {
+      cleanupZerodha();
     }
     if (!document.getElementById(MOUNT_POINT_ID)) {
       injectWidget();
@@ -181,13 +211,15 @@ function checkAndManageWidget() {
   }
 }
 
-// Monitor single page application URL changes
+// Monitor single page application URL changes and self-heal if host DOM is removed
 let lastCheckedUrl = typeof window !== 'undefined' ? window.location.href : '';
 if (typeof window !== 'undefined') {
   window.addEventListener('popstate', checkAndManageWidget);
   window.addEventListener('hashchange', checkAndManageWidget);
   setInterval(() => {
-    if (window.location.href !== lastCheckedUrl) {
+    const hrefChanged = window.location.href !== lastCheckedUrl;
+    const hostMissing = !document.getElementById(MOUNT_POINT_ID);
+    if (hrefChanged || hostMissing) {
       lastCheckedUrl = window.location.href;
       checkAndManageWidget();
     }

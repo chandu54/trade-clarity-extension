@@ -172,6 +172,42 @@ export function isZerodhaChartWindow(url = (typeof window !== 'undefined' ? wind
 }
 
 /**
+ * Checks whether the current Zerodha page is a Kite portfolio/orders page where
+ * the lightweight TradeClarity Sync pill should mount (without the chart sidebar).
+ */
+export function isZerodhaSyncPage(url = (typeof window !== 'undefined' ? window.location.href : '')) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (!parsed.hostname.includes('kite.zerodha.com')) return false;
+    const path = parsed.pathname.toLowerCase();
+    // Mount on all authenticated Kite workspace pages (holdings, positions, orders, dashboard, etc.)
+    if (path.startsWith('/login') || path.startsWith('/connect') || path.startsWith('/forgot')) {
+      return false;
+    }
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
+ * Checks whether the current page is Zerodha Console where the multi-page
+ * Tradebook capture & sync pill should mount.
+ */
+export function isConsoleTradebookPage(url = (typeof window !== 'undefined' ? window.location.href : '')) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (!parsed.hostname.includes('console.zerodha.com')) return false;
+    const path = parsed.pathname.toLowerCase();
+    return path.startsWith('/reports/tradebook');
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
  * Fast synchronous token & tradingsymbol resolver checking runtime dynamic cache first,
  * then the pre-compiled Zerodha NSE/BSE instruments map (including -SM/-BE/-ST/-BZ variants).
  */

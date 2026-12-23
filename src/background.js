@@ -10,6 +10,18 @@ import { fetchStockData, fetchStockQuotes } from "./utils/yahooFinanceMap.js";
 import { CONFIG } from "./constants/config.js";
 import stockMetadata from "./constants/stockMetadata.json";
 import { executeChartinkFetch } from "./services/chartinkService.js";
+import { loadData, saveData } from "./services/storage.js";
+import {
+  connectKiteMcp,
+  clearKiteMcpToken,
+  ensureKiteMcpOriginRule,
+  fetchKiteMcpPortfolioData,
+  getKiteMcpConnectionStatus,
+} from "./services/kiteMcpClient.js";
+import { reconcileKiteSync } from "./utils/journalSyncReconciler.js";
+import { autoDetectAndParseCSV, convertWorkbookToCSV } from "./utils/tradeImportParser.js";
+
+ensureKiteMcpOriginRule();
 
 chrome.action.onClicked.addListener(() => {
   chrome.tabs.create({
@@ -120,6 +132,192 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     executeChartinkFetch(message.screenerUrl)
       .then((symbols) => sendResponse({ success: true, symbols }))
       .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
+  }
+
+  if (message.action === "KITE_MCP_STATUS") {
+    getKiteMcpConnectionStatus()
+      .then((status) => sendResponse({ success: true, status }))
+      .catch((err) => sendResponse({ success: false, error: err?.message || "Failed to read Kite MCP status" }));
+    return true;
+  }
+
+  if (message.action === "KITE_MCP_CONNECT") {
+    connectKiteMcp()
+      .then((status) => sendResponse({ success: true, status }))
+      .catch((err) => sendResponse({ success: false, error: err?.message || "Kite MCP connection failed" }));
+    return true;
+  }
+
+  if (message.action === "KITE_MCP_DISCONNECT") {
+    clearKiteMcpToken(true)
+      .then(() => getKiteMcpConnectionStatus())
+      .then((status) => sendResponse({ success: true, status }))
+      .catch((err) => sendResponse({ success: false, error: err?.message || "Failed to disconnect Kite MCP" }));
+    return true;
+  }
+
+  if (message.action === "KITE_MCP_FETCH_DATA") {
+    fetchKiteMcpPortfolioData()
+      .then((data) => sendResponse({ success: true, data }))
+      .catch((err) => sendResponse({
+        success: false,
+        isAuthError: Boolean(err?.isAuthError),
+        error: err?.message || "Failed to fetch Kite MCP data",
+      }));
+    return true;
+  }
+
+  if (message.action === "KITE_MCP_SYNC_TO_JOURNAL") {
+    const { country = "IN", defaultRiskPct = 0.05, excludeEtfs = false, interactiveConnect = true } = message.payload || {};
+    (async () => {
+      try {
+        let status = await getKiteMcpConnectionStatus();
+        if (!status.connected && interactiveConnect) {
+          status = await connectKiteMcp();
+        }
+        let mcpData;
+        try {
+          mcpData = await fetchKiteMcpPortfolioData();
+        } catch (err) {
+          if (err?.isAuthError && interactiveConnect) {
+            await connectKiteMcp();
+            mcpData = await fetchKiteMcpPortfolioData();
+          } else {
+            throw err;
+          }
+        }
+        const appData = await loadData();
+        const existingJournals = appData?.journals?.[country] || [];
+        const { journals: nextJournals, stats } = reconcileKiteSync({
+          existingJournals,
+          trades: mcpData.trades,
+          positions: mcpData.positions,
+          holdings: mcpData.holdings,
+          gtts: mcpData.gtts,
+          defaultRiskPct,
+          excludeEtfs,
+        });
+
+        const nextData = {
+          ...appData,
+          journals: {
+            ...(appData?.journals || { IN: [], US: [] }),
+            [country]: nextJournals,
+          },
+        };
+        await saveData(nextData);
+        sendResponse({
+          success: true,
+          stats,
+          fetchedAt: mcpData.fetchedAt,
+          debug: mcpData.debug,
+        });
+      } catch (err) {
+        sendResponse({
+          success: false,
+          isAuthError: Boolean(err?.isAuthError),
+          error: err?.message || "Kite MCP sync failed",
+        });
+      }
+    })();
+    return true;
+  }
+
+  if (message.action === "CONSOLE_TRADEBOOK_IMPORT") {
+    const {
+      kind,
+      csvText,
+      base64,
+      rows,
+      country = "IN",
+      defaultRiskPct = 0.05,
+      excludeEtfs = false,
+    } = message.payload || {};
+
+    (async () => {
+      try {
+        let trades = [];
+
+        if (kind === "json" && Array.isArray(rows)) {
+          trades = rows
+            .map((r) => ({
+              trade_id: r.trade_id || null,
+              order_id: r.order_id || null,
+              tradingsymbol: r.tradingsymbol || r.symbol || "",
+              transaction_type: String(r.trade_type || r.transaction_type || "").toUpperCase().includes("SELL") ? "SELL" : "BUY",
+              quantity: Number(r.quantity || 0),
+              average_price: Number(r.price || r.average_price || 0),
+              fill_timestamp: r.order_execution_time || r.trade_date || "",
+            }))
+            .filter((t) => t.tradingsymbol && t.quantity > 0 && t.average_price > 0);
+        } else {
+          let resolvedCsv = csvText || "";
+          if (!resolvedCsv && base64) {
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i++) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            resolvedCsv = kind === "xlsx"
+              ? convertWorkbookToCSV(bytes.buffer)
+              : new TextDecoder("utf-8").decode(bytes);
+          }
+
+          const parsed = autoDetectAndParseCSV(resolvedCsv);
+          if (!parsed || !Array.isArray(parsed.data) || parsed.data.length === 0) {
+            const firstLine = String(resolvedCsv || '').split(/\r?\n/).find((l) => l.trim()) || '';
+            throw new Error(`Could not parse trades from Console export. Header: ${firstLine.slice(0, 120)}`);
+          }
+
+          if (parsed.type === "executions") {
+            trades = parsed.data.map((e) => ({
+              trade_id: e.trade_id || null,
+              order_id: e.order_id || null,
+              tradingsymbol: e.symbol,
+              transaction_type: e.type === "Sell" ? "SELL" : "BUY",
+              quantity: Number(e.qty || 0),
+              average_price: Number(e.price || 0),
+              fill_timestamp: e.timestamp || e.date || "",
+            }));
+          } else {
+            throw new Error("Captured file looks like a summary P&L rather than a Tradebook. Use Import Trades modal for Tax P&L.");
+          }
+        }
+
+        if (trades.length === 0) {
+          throw new Error("No valid equity trades found in the captured Console Tradebook.");
+        }
+
+        const appData = await loadData();
+        const existingJournals = appData?.journals?.[country] || [];
+        const { journals: nextJournals, stats } = reconcileKiteSync({
+          existingJournals,
+          trades,
+          positions: [],
+          holdings: [],
+          gtts: [],
+          defaultRiskPct,
+          defaultSetup: "Console Tradebook",
+          excludeEtfs,
+        });
+
+        const nextData = {
+          ...appData,
+          journals: {
+            ...(appData?.journals || { IN: [], US: [] }),
+            [country]: nextJournals,
+          },
+        };
+        await saveData(nextData);
+        sendResponse({ success: true, stats, tradeCount: trades.length });
+      } catch (err) {
+        sendResponse({
+          success: false,
+          error: err?.message || "Console Tradebook import failed",
+        });
+      }
+    })();
     return true;
   }
 

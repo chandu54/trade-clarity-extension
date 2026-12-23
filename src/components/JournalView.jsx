@@ -10,6 +10,8 @@ import BenchmarkComparisonChart from './BenchmarkComparisonChart';
 import EditStockModal from './EditStockModal';
 import ImportTradesModal from './ImportTradesModal';
 import { getLatestWeekKey, getWeekRangeLabel } from '../utils/weekHelpers';
+import { isLiquidEtf } from '../utils/fifoPositionMatcher';
+import { mapMovingAverageBucket } from '../utils/metrics';
 
 const checkIsAiBlocked = (blockedUntil) => {
   if (!blockedUntil) return false;
@@ -661,9 +663,28 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     reason: ''
   });
 
+  // Toggle to include or exclude Liquid ETFs (e.g. LIQUIDCASE, LIQUIDBEES) in Journal stats & table
+  const [includeLiquidEtfs, setIncludeLiquidEtfs] = useState(() => {
+    try {
+      return localStorage.getItem('tc_include_liquid_etfs') === 'true';
+    } catch (_e) {
+      return false;
+    }
+  });
+
+  const handleToggleLiquidEtfs = useCallback(() => {
+    setIncludeLiquidEtfs(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('tc_include_liquid_etfs', String(next));
+      } catch (_e) {}
+      return next;
+    });
+  }, []);
+
   // Normalize legacy flat entries on render (Scrub tags safely)
   const journalEntries = useMemo(() => {
-    const raw = data?.journals?.[country] || [];
+    const raw = (data?.journals?.[country] || []).filter(trade => includeLiquidEtfs || !isLiquidEtf(trade?.symbol));
     return raw.map(trade => {
       if (trade.transactions && trade.transactions.length > 0) return trade;
 
@@ -696,7 +717,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
         transactions
       };
     });
-  }, [data?.journals, country]);
+  }, [data?.journals, country, includeLiquidEtfs]);
 
   const journalSymbolsSerialized = useMemo(() => {
     return [...new Set(journalEntries.map(e => e.symbol))].sort().join(",");
@@ -756,6 +777,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
   }, [journalSymbolsSerialized, getSyncedMA]);
 
   const journalAbortControllerRef = useRef(null);
+  const fetchedMaSymbolsRef = useRef(new Set());
 
   // Live Price Fetcher
   const loadLivePrices = useCallback(async () => {
@@ -779,11 +801,59 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
         if (res && res.currentPrice) {
           priceMap[res.symbol] = res.currentPrice;
           const syncedMA = getSyncedMA(res.symbol);
-          maMap[res.symbol] = syncedMA || res.movingAverages || "";
+          if (syncedMA) {
+            maMap[res.symbol] = syncedMA;
+          } else if (res.movingAverages) {
+            maMap[res.symbol] = res.movingAverages;
+          }
         }
       });
       setLivePrices(prev => ({ ...prev, ...priceMap }));
-      setLiveMAs(prev => ({ ...prev, ...maMap }));
+      if (Object.keys(maMap).length > 0) {
+        setLiveMAs(prev => ({ ...prev, ...maMap }));
+      }
+
+      // Background backfill: compute live MAs (5/10/21/50/200) for symbols missing from synced Watchlist DB
+      const missingMaSymbols = symbols.filter(sym => {
+        if (getSyncedMA(sym)) return false;
+        const key = `${country}:${sym}`;
+        return !fetchedMaSymbolsRef.current.has(key);
+      });
+
+      if (missingMaSymbols.length > 0) {
+        missingMaSymbols.forEach(sym => fetchedMaSymbolsRef.current.add(`${country}:${sym}`));
+        fetchStockData(missingMaSymbols, country, '1y', '1d', controller.signal)
+          .then(histResults => {
+            if (controller.signal.aborted) {
+              missingMaSymbols.forEach(sym => fetchedMaSymbolsRef.current.delete(`${country}:${sym}`));
+              return;
+            }
+            const computedMaMap = {};
+            const failedKeys = [];
+            (histResults || []).forEach(res => {
+              if (res && res.symbol && Array.isArray(res.candlesticks) && res.candlesticks.length > 0) {
+                const closes = res.candlesticks.map(c => c.close).filter(v => Number.isFinite(v));
+                const px = res.currentPrice ?? closes[closes.length - 1];
+                const bucket = mapMovingAverageBucket(closes, px);
+                if (bucket) {
+                  computedMaMap[res.symbol] = bucket;
+                }
+              } else if (res && res.symbol) {
+                failedKeys.push(`${country}:${res.symbol}`);
+              }
+            });
+            failedKeys.forEach(k => fetchedMaSymbolsRef.current.delete(k));
+            if (Object.keys(computedMaMap).length > 0) {
+              setLiveMAs(prev => ({ ...prev, ...computedMaMap }));
+            }
+          })
+          .catch(err => {
+            missingMaSymbols.forEach(sym => fetchedMaSymbolsRef.current.delete(`${country}:${sym}`));
+            if (err.name !== 'AbortError') {
+              console.warn("Failed to backfill moving averages:", err);
+            }
+          });
+      }
     } catch (e) {
       if (e.name !== 'AbortError') {
         console.warn("Failed to fetch live prices:", e);
@@ -1422,8 +1492,12 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
     const winRate = closed.length > 0 ? Math.round((wins / closed.length) * 100) : 0;
     const profitFactor = grossLosses > 0 ? (grossGains / grossLosses).toFixed(2) : grossGains > 0 ? "∞" : "0.00";
-    const avgWin = wins > 0 ? (grossGains / wins).toFixed(2) : "0";
-    const avgLoss = losses > 0 ? (grossLosses / losses).toFixed(2) : "0";
+    const avgWinNum = wins > 0 ? (grossGains / wins) : 0;
+    const avgLossNum = losses > 0 ? (grossLosses / losses) : 0;
+    const avgWin = wins > 0 ? avgWinNum.toFixed(2) : "0";
+    const avgLoss = losses > 0 ? avgLossNum.toFixed(2) : "0";
+    const payoffRatio = avgLossNum > 0 ? (avgWinNum / avgLossNum).toFixed(2) : (avgWinNum > 0 ? "∞" : "0.00");
+    const avgR = closed.length > 0 ? (netR / closed.length).toFixed(2) : "0.00";
 
     return {
       total,
@@ -1432,6 +1506,8 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       losses,
       winRate,
       profitFactor,
+      payoffRatio,
+      avgR,
       netR: netR.toFixed(2),
       avgWin,
       avgLoss,
@@ -1512,8 +1588,12 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
     const winRate = closed.length > 0 ? Math.round((wins / closed.length) * 100) : 0;
     const profitFactor = grossLosses > 0 ? (grossGains / grossLosses).toFixed(2) : grossGains > 0 ? "∞" : "0.00";
-    const avgWin = wins > 0 ? (grossGains / wins).toFixed(2) : "0";
-    const avgLoss = losses > 0 ? (grossLosses / losses).toFixed(2) : "0";
+    const avgWinNum = wins > 0 ? (grossGains / wins) : 0;
+    const avgLossNum = losses > 0 ? (grossLosses / losses) : 0;
+    const avgWin = wins > 0 ? avgWinNum.toFixed(2) : "0";
+    const avgLoss = losses > 0 ? avgLossNum.toFixed(2) : "0";
+    const payoffRatio = avgLossNum > 0 ? (avgWinNum / avgLossNum).toFixed(2) : (avgWinNum > 0 ? "∞" : "0.00");
+    const avgR = closed.length > 0 ? (netR / closed.length).toFixed(2) : "0.00";
 
     return {
       total,
@@ -1522,6 +1602,8 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       losses,
       winRate,
       profitFactor,
+      payoffRatio,
+      avgR,
       netR: netR.toFixed(2),
       avgWin,
       avgLoss,
@@ -2345,14 +2427,23 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
           </span>
         </div>
 
-        {/* RISK REWARD */}
-        <div className="flex-1 p-4 md:p-5 flex flex-col justify-between hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors">
-          <span className="text-[9px] font-extrabold text-slate-500 dark:text-slate-400 tracking-wider uppercase">RISK REWARD</span>
-          <div className={`mt-1 text-2xl font-black font-mono h-8 flex items-center ${Number(metrics.netR) > 0 ? 'text-emerald-500 dark:text-emerald-400' : Number(metrics.netR) < 0 ? 'text-rose-500' : 'text-slate-400'}`}>
-            {metrics.netR} R
+        {/* EXPECTANCY / RISK REWARD */}
+        <div
+          className="flex-1 p-4 md:p-5 flex flex-col justify-between hover:bg-slate-50/50 dark:hover:bg-slate-900/20 transition-colors"
+          title="Average R-multiple earned per closed trade. Positive expectancy requires Win Rate × Avg Win > Loss Rate × Avg Loss."
+        >
+          <span className="text-[9px] font-extrabold text-slate-500 dark:text-slate-400 tracking-wider uppercase">EXPECTANCY · R:R</span>
+          <div className={`mt-1 text-2xl font-black font-mono h-8 flex items-center ${
+            Number(metrics.avgR) > 0
+              ? 'text-emerald-500 dark:text-emerald-400'
+              : Number(metrics.avgR) < 0
+                ? 'text-rose-500 dark:text-rose-400'
+                : 'text-slate-400'
+          }`}>
+            {Number(metrics.avgR) > 0 ? `+${metrics.avgR}` : metrics.avgR} R
           </div>
           <span className="mt-2 text-[10px] text-slate-500 dark:text-slate-400 font-semibold truncate">
-            Net R-Multiple
+            {metrics.payoffRatio === '∞' ? '∞' : `1:${metrics.payoffRatio}`} payoff · {metrics.winRate}% WR · {Number(metrics.netR) > 0 ? `+${metrics.netR}` : metrics.netR} R
           </span>
         </div>
       </div>
@@ -2395,6 +2486,24 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
 
         <div className="pulse-controls flex gap-3 items-center">
+          {/* Include / Exclude Liquid ETFs (LIQUIDCASE, LIQUIDBEES) Toggle */}
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={handleToggleLiquidEtfs}
+            title={includeLiquidEtfs
+              ? 'Including Liquid ETFs (LIQUIDCASE, LIQUIDBEES) in P&L & table for selected duration. Click to hide.'
+              : 'Excluding Liquid ETFs (LIQUIDCASE, LIQUIDBEES) for pure equity P&L. Click to include.'}
+            className={`flex items-center gap-1.5 cursor-pointer border px-3 py-1.5 rounded-md text-xs font-bold transition-all shadow-sm select-none whitespace-nowrap ${
+              includeLiquidEtfs
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${includeLiquidEtfs ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+            <span>{includeLiquidEtfs ? 'Liquid ETFs: ON' : 'Liquid ETFs: OFF'}</span>
+          </div>
+
           {/* Refresh Prices Custom Div Button */}
           <div 
             role="button"
@@ -3140,8 +3249,24 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
                   <span className="text-rose-500 dark:text-rose-400 font-mono font-black">{country === 'IN' ? '₹' : '$'}{Number(analyticsMetrics.avgLoss).toLocaleString()}</span>
                 </div>
                 <div className="flex justify-between items-center text-xs font-bold">
+                  <span className="text-slate-500 dark:text-slate-400">Avg Risk:Reward</span>
+                  <span className={`font-mono font-black ${
+                    analyticsMetrics.payoffRatio === '∞' || Number(analyticsMetrics.payoffRatio) >= 1.5
+                      ? 'text-emerald-500 dark:text-emerald-400'
+                      : Number(analyticsMetrics.payoffRatio) >= 1
+                        ? 'text-amber-500 dark:text-amber-400'
+                        : 'text-rose-500'
+                  }`}>
+                    {analyticsMetrics.payoffRatio === '∞' ? '∞' : `1 : ${analyticsMetrics.payoffRatio}`}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-xs font-bold">
+                  <span className="text-slate-500 dark:text-slate-400">Avg R / Trade</span>
+                  <span className={`font-mono font-black ${Number(analyticsMetrics.avgR) > 0 ? 'text-emerald-500' : Number(analyticsMetrics.avgR) < 0 ? 'text-rose-500' : 'text-slate-400'}`}>{analyticsMetrics.avgR} R</span>
+                </div>
+                <div className="flex justify-between items-center text-xs font-bold">
                   <span className="text-slate-500 dark:text-slate-400">Net R-Multiple</span>
-                  <span className={`font-mono font-black ${Number(analyticsMetrics.netR) > 0 ? 'text-emerald-500' : 'text-slate-400'}`}>{analyticsMetrics.netR} R</span>
+                  <span className={`font-mono font-black ${Number(analyticsMetrics.netR) > 0 ? 'text-emerald-500' : Number(analyticsMetrics.netR) < 0 ? 'text-rose-500' : 'text-slate-400'}`}>{analyticsMetrics.netR} R</span>
                 </div>
               </div>
 
@@ -4565,6 +4690,21 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
           onClose={() => setShowImportModal(false)}
           country={country}
           existingJournals={data?.journals?.[country] || []}
+          onReconcileJournals={(reconciledList) => {
+            setData(prev => {
+              const prevData = prev || {};
+              let newData;
+              try {
+                newData = JSON.parse(JSON.stringify(prevData));
+              } catch (_e) {
+                newData = { ...prevData };
+              }
+              if (!newData.journals) newData.journals = { IN: [], US: [] };
+              newData.journals[country] = reconciledList;
+              return newData;
+            });
+            setStatusFilter('All');
+          }}
           onImportSuccess={(importedPositions) => {
             setData(prev => {
               const prevData = prev || {};

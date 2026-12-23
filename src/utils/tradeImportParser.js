@@ -102,9 +102,9 @@ export function parseCSVToRows(csvText) {
 /**
  * Header Scanner: Finds the header row index in CSVs containing leading metadata lines (e.g. Zerodha Client ID)
  */
-export function findHeaderRowIndex(rows, targetKeywords = ['symbol', 'stock name', 'trade date', 'buy value']) {
+export function findHeaderRowIndex(rows, targetKeywords = ['symbol', 'stock name', 'trade date', 'trade type', 'buy value']) {
   for (let i = 0; i < Math.min(rows.length, 25); i++) {
-    const rowStr = rows[i].map(c => c.toLowerCase()).join(' ');
+    const rowStr = rows[i].map(c => c.toLowerCase().replace(/[_-]+/g, ' ')).join(' ');
     let matches = 0;
     for (const kw of targetKeywords) {
       if (rowStr.includes(kw)) matches++;
@@ -121,12 +121,16 @@ export function findHeaderRowIndex(rows, targetKeywords = ['symbol', 'stock name
  * Headers: Symbol, ISIN, Trade Date, Exchange, Segment, Series, Trade Type, Quantity, Price, Order Execution Time
  */
 export function parseZerodhaTradebook(rows, headerIdx) {
-  const headers = rows[headerIdx].map(h => h.toLowerCase().trim());
-  const symbolCol = headers.findIndex(h => h === 'symbol');
-  const typeCol = headers.findIndex(h => h.includes('trade type') || h === 'type');
+  // Normalize headers so both XLSX ("Trade Type") and CSV ("trade_type") match cleanly
+  const headers = rows[headerIdx].map(h => h.toLowerCase().replace(/[_-]+/g, ' ').trim());
+  const symbolCol = headers.findIndex(h => h === 'symbol' || h === 'tradingsymbol');
+  const typeCol = headers.findIndex(h => h.includes('trade type') || h === 'type' || h.includes('transaction type'));
   const qtyCol = headers.findIndex(h => h === 'quantity' || h === 'qty');
   const priceCol = headers.findIndex(h => h === 'price');
   const dateCol = headers.findIndex(h => h.includes('execution time') || h.includes('trade date') || h === 'date');
+  const execTimeCol = headers.findIndex(h => h.includes('execution time'));
+  const tradeIdCol = headers.findIndex(h => h === 'trade id' || h === 'tradeid');
+  const orderIdCol = headers.findIndex(h => h === 'order id' || h === 'orderid');
 
   if (symbolCol === -1 || typeCol === -1 || qtyCol === -1 || priceCol === -1) {
     return null; // Not Zerodha Tradebook format
@@ -149,6 +153,10 @@ export function parseZerodhaTradebook(rows, headerIdx) {
     const price = sanitizeNumber(row[priceCol], 0);
     if (qty <= 0 || price <= 0) continue;
 
+    const rawTimestamp = (execTimeCol !== -1 && row[execTimeCol])
+      ? String(row[execTimeCol]).trim()
+      : (dateCol !== -1 && row[dateCol] ? String(row[dateCol]).trim() : '');
+
     let dateStr = row[dateCol] ? row[dateCol].split('T')[0].split(' ')[0] : new Date().toISOString().split('T')[0];
     // Ensure YYYY-MM-DD
     if (dateStr.includes('/')) {
@@ -157,13 +165,21 @@ export function parseZerodhaTradebook(rows, headerIdx) {
       else if (parts[2].length === 4) dateStr = `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
     }
 
+    const cleanDate = sanitizeString(dateStr);
+    const fullTimestamp = rawTimestamp
+      ? rawTimestamp.replace('T', ' ').slice(0, 19)
+      : cleanDate;
+
     executions.push({
       symbol,
       type,
       qty,
       price,
-      date: sanitizeString(dateStr),
-      rawSymbol: sanitizeString(rawSym)
+      date: cleanDate,
+      timestamp: fullTimestamp,
+      rawSymbol: sanitizeString(rawSym),
+      trade_id: tradeIdCol !== -1 && row[tradeIdCol] ? String(row[tradeIdCol]).trim() : null,
+      order_id: orderIdCol !== -1 && row[orderIdCol] ? String(row[orderIdCol]).trim() : null
     });
   }
 

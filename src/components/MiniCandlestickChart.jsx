@@ -1591,7 +1591,10 @@ export default function MiniCandlestickChart({
   const isClosed = data.isClosed || (totalBought > 0 && openQty <= 0);
   const cmpVal = currentPrice || data.livePrice || 0;
   const comparisonVal = isClosed ? (data.avgExitPrice || cmpVal) : cmpVal;
-  const positionValue = comparisonVal * openQty;
+  const displayQty = isClosed ? (totalBought > 0 ? totalBought : totalSold) : openQty;
+  const positionValue = isClosed
+    ? (data.avgEntryPrice || comparisonVal) * displayQty
+    : comparisonVal * openQty;
 
   const positionSizePct = (accountCapital > 0) 
     ? (positionValue / accountCapital) * 100 
