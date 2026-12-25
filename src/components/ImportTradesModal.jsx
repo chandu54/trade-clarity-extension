@@ -500,36 +500,52 @@ export default function ImportTradesModal({
       <div className="flex flex-col gap-5 p-5 sm:p-6 text-slate-800 dark:text-slate-100 overflow-y-auto flex-1">
 
         {/* Source Switcher: File Upload vs Live Kite MCP Sync */}
-        <div className="flex items-center gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 w-fit">
-          <button
-            type="button"
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950/45 border border-[var(--border)] w-fit">
+          <div
+            role="button"
+            tabIndex={0}
             onClick={() => {
               setSourceTab('file');
               handleReset();
             }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSourceTab('file');
+                handleReset();
+              }
+            }}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all duration-150 cursor-pointer select-none ${
               sourceTab === 'file'
-                ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'bg-white dark:bg-slate-800 text-[var(--primary)] dark:text-[var(--primary-light)] shadow-sm border border-slate-200/50 dark:border-slate-700/20'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border border-transparent'
             }`}
           >
             CSV / Excel Import (Console)
-          </button>
-          <button
-            type="button"
+          </div>
+          <div
+            role="button"
+            tabIndex={0}
             onClick={() => {
               setSourceTab('kite_mcp');
               handleReset();
             }}
-            className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSourceTab('kite_mcp');
+                handleReset();
+              }
+            }}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all duration-150 flex items-center gap-1.5 cursor-pointer select-none ${
               sourceTab === 'kite_mcp'
-                ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm border border-slate-200/50 dark:border-slate-700/20'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border border-transparent'
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${kiteStatus.connected ? 'bg-emerald-500' : 'bg-slate-400'}`} />
             Kite MCP Live Sync
-          </button>
+          </div>
         </div>
 
         {/* Top Mode Selector & Settings Bar */}
@@ -621,23 +637,43 @@ export default function ImportTradesModal({
 
               <div className="flex items-center gap-2">
                 {kiteStatus.connected && (
-                  <button
-                    type="button"
-                    onClick={handleKiteDisconnect}
-                    disabled={isKiteSyncing}
-                    className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700"
+                  <div
+                    role="button"
+                    tabIndex={isKiteSyncing ? -1 : 0}
+                    aria-disabled={isKiteSyncing}
+                    onClick={() => { if (!isKiteSyncing) handleKiteDisconnect(); }}
+                    onKeyDown={(e) => {
+                      if (!isKiteSyncing && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        handleKiteDisconnect();
+                      }
+                    }}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 select-none transition-colors ${
+                      isKiteSyncing ? 'opacity-50 cursor-not-allowed' : 'hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer'
+                    }`}
                   >
                     Disconnect
-                  </button>
+                  </div>
                 )}
-                <button
-                  type="button"
-                  onClick={handleKiteFetchAndPreview}
-                  disabled={isKiteSyncing || !isExtensionRuntime}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold text-xs shadow-md flex items-center gap-2"
+                <div
+                  role="button"
+                  tabIndex={(isKiteSyncing || !isExtensionRuntime) ? -1 : 0}
+                  aria-disabled={isKiteSyncing || !isExtensionRuntime}
+                  onClick={() => { if (!isKiteSyncing && isExtensionRuntime) handleKiteFetchAndPreview(); }}
+                  onKeyDown={(e) => {
+                    if (!isKiteSyncing && isExtensionRuntime && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      handleKiteFetchAndPreview();
+                    }
+                  }}
+                  className={`px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-bold text-xs shadow-md flex items-center gap-2 select-none transition-all ${
+                    (isKiteSyncing || !isExtensionRuntime)
+                      ? 'opacity-50 cursor-not-allowed'
+                      : 'hover:from-emerald-500 hover:to-teal-500 cursor-pointer'
+                  }`}
                 >
                   {isKiteSyncing ? 'Syncing Kite...' : kiteStatus.connected ? 'Fetch & Preview Kite Sync' : 'Connect Kite & Sync'}
-                </button>
+                </div>
               </div>
             </div>
 
@@ -806,12 +842,20 @@ export default function ImportTradesModal({
             <div>
               <span className="font-bold">AI Schema Detected:</span> Symbol: <code>{aiMapping.symbolCol}</code> | Type: <code>{aiMapping.typeCol}</code> | Qty: <code>{aiMapping.qtyCol}</code> | Price: <code>{aiMapping.priceCol}</code>
             </div>
-            <button
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setShowAiConfirm(false)}
-              className="px-3 py-1 rounded-lg bg-blue-600 text-white font-bold text-xs"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setShowAiConfirm(false);
+                }
+              }}
+              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer select-none transition-colors"
             >
               Confirmed
-            </button>
+            </div>
           </div>
         )}
 
@@ -849,15 +893,23 @@ export default function ImportTradesModal({
                     <span className="font-bold text-slate-700 dark:text-slate-200">{selectedFile.name}</span>
                   </div>
                 )}
-                <button
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={handleReset}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600 text-blue-600 hover:text-white dark:bg-blue-500/20 dark:hover:bg-blue-600 dark:text-blue-400 dark:hover:text-white border border-blue-500/30 text-xs font-bold transition-all flex items-center gap-1.5"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleReset();
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600/10 hover:bg-blue-600 text-blue-600 hover:text-white dark:bg-blue-500/20 dark:hover:bg-blue-600 dark:text-blue-400 dark:hover:text-white border border-blue-500/30 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer select-none"
                 >
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                   </svg>
                   {sourceTab === 'kite_mcp' ? 'Clear Preview' : 'Change File'}
-                </button>
+                </div>
               </div>
             </div>
 
@@ -956,36 +1008,74 @@ export default function ImportTradesModal({
         )}
 
         {/* Action Buttons */}
-        <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
-          <button
-            onClick={() => setSelectedPositionIds(new Set())}
-            disabled={selectedPositionIds.size === 0}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
-          >
-            Clear Selection
-          </button>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={handleClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleImportSave}
-              disabled={
-                sourceTab === 'kite_mcp'
-                  ? (selectedPositionIds.size + selectedUpdateIds.size + selectedSlIds.size) === 0
-                  : selectedPositionIds.size === 0
-              }
-              className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-bold text-xs shadow-lg shadow-blue-600/25 transition-all"
-            >
-              {sourceTab === 'kite_mcp'
-                ? `Apply ${selectedPositionIds.size + selectedUpdateIds.size + selectedSlIds.size} Sync Change(s)`
-                : `Import ${selectedPositionIds.size} Position(s)`}
-            </button>
-          </div>
-        </div>
+        {(() => {
+          const isClearDisabled = selectedPositionIds.size === 0;
+          const totalApplyCount = sourceTab === 'kite_mcp'
+            ? (selectedPositionIds.size + selectedUpdateIds.size + selectedSlIds.size)
+            : selectedPositionIds.size;
+          const isApplyDisabled = totalApplyCount === 0;
+
+          return (
+            <div className="flex items-center justify-between pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div
+                role="button"
+                tabIndex={isClearDisabled ? -1 : 0}
+                aria-disabled={isClearDisabled}
+                onClick={() => { if (!isClearDisabled) setSelectedPositionIds(new Set()); }}
+                onKeyDown={(e) => {
+                  if (!isClearDisabled && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    setSelectedPositionIds(new Set());
+                  }
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 select-none transition-colors ${
+                  isClearDisabled
+                    ? 'opacity-40 cursor-not-allowed'
+                    : 'hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer'
+                }`}
+              >
+                Clear Selection
+              </div>
+              <div className="flex items-center gap-2.5">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={handleClose}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleClose();
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer select-none transition-colors"
+                >
+                  Cancel
+                </div>
+                <div
+                  role="button"
+                  tabIndex={isApplyDisabled ? -1 : 0}
+                  aria-disabled={isApplyDisabled}
+                  onClick={() => { if (!isApplyDisabled) handleImportSave(); }}
+                  onKeyDown={(e) => {
+                    if (!isApplyDisabled && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      handleImportSave();
+                    }
+                  }}
+                  className={`px-5 py-2 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 text-white font-bold text-xs shadow-md select-none transition-all ${
+                    isApplyDisabled
+                      ? 'opacity-45 cursor-not-allowed'
+                      : 'hover:brightness-110 shadow-indigo-500/20 cursor-pointer'
+                  }`}
+                >
+                  {sourceTab === 'kite_mcp'
+                    ? `Apply ${totalApplyCount} Sync Change(s)`
+                    : `Import ${totalApplyCount} Position(s)`}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       </div>
     </Modal>

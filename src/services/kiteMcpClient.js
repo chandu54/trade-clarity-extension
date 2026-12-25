@@ -422,7 +422,7 @@ async function ensureMcpSession(accessToken) {
     params: {
       protocolVersion: '2025-03-26',
       capabilities: {},
-      clientInfo: { name: 'tradeclarity-market', version: '3.4.4' },
+      clientInfo: { name: 'tradeclarity-market', version: '3.5.2' },
     },
   });
 

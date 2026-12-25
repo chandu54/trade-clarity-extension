@@ -46,8 +46,7 @@ describe('WeekSelector', () => {
     onClearWeek: vi.fn(),
     onAnalyze: vi.fn(),
     onBulkAnalyze: vi.fn(),
-    onShowAnalytics: vi.fn(),
-    onShowWeeklyFeedback: vi.fn()
+    onShowAnalytics: vi.fn()
   };
 
   beforeEach(() => {
@@ -64,10 +63,6 @@ describe('WeekSelector', () => {
     // Trigger Analytics
     fireEvent.click(screen.getByTitle('Analytics Dashboard (Alt + A)'));
     expect(props.onShowAnalytics).toHaveBeenCalled();
-
-    // Trigger AI Feedback
-    fireEvent.click(screen.getByTitle('Weekly Journal & Reflection'));
-    expect(props.onShowWeeklyFeedback).toHaveBeenCalled();
   });
 
   it('asks for confirmation and clears watchlist stocks on click', async () => {

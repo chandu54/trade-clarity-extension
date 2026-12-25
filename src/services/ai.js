@@ -1026,6 +1026,69 @@ export async function getWeeklyJournalFeedback(
   }
 }
 
+function mapPositionForPortfolioAi(p) {
+  const txs = Array.isArray(p.transactions) ? p.transactions : [];
+  const buys = txs.filter((t) => t?.type === "Buy");
+  const sells = txs.filter((t) => t?.type === "Sell");
+  const costBasis = Number(p.avgEntryPrice || 0) * Number(p.totalBought || 0);
+  const returnPct =
+    costBasis > 0 ? Number(((Number(p.totalPnL || 0) / costBasis) * 100).toFixed(2)) : 0;
+
+  return {
+    symbol: p.symbol,
+    setup: p.setup,
+    isClosed: p.isClosed,
+    entryDate: buys[0]?.date || p.entryDate || "",
+    exitDate: p.isClosed ? sells[sells.length - 1]?.date || p.exitDate || "" : "",
+    holdingDays: p.holdingDays ?? null,
+    avgEntryPrice: p.avgEntryPrice,
+    avgExitPrice: p.avgExitPrice,
+    livePrice: p.livePrice,
+    initialStopLoss: p.initialStopLoss || null,
+    activeStopLoss: p.activeStopLoss || null,
+    activeStopLossPct:
+      p.activeStopLossPct !== undefined ? Number(p.activeStopLossPct.toFixed(2)) : null,
+    realizedPnL: p.realizedPnL,
+    floatingPnL: p.floatingPnL,
+    totalPnL: p.totalPnL,
+    returnPct,
+    rMultiple: Number((p.rMultiple || 0).toFixed(2)),
+    lockedProfit: p.lockedProfit || 0,
+    openRisk: p.openRisk || 0,
+    buyCount: buys.length,
+    sellCount: sells.length,
+    entryIndexRegime: p.entryIndexRegime || null,
+    exitIndexRegime: p.exitIndexRegime || null,
+    notes: p.notes || "",
+    postMortem: p.postMortem || "",
+  };
+}
+
+function formatBenchmarkContextPrompt(benchmarkContext) {
+  if (!benchmarkContext || !benchmarkContext.available) {
+    return "Benchmark Index Context: Unavailable for this run.";
+  }
+  const crossoverText =
+    Array.isArray(benchmarkContext.crossovers) && benchmarkContext.crossovers.length > 0
+      ? benchmarkContext.crossovers
+          .map((c) => `${c.date}: ${c.event} (${c.close} vs 21MA ${c.ma21})`)
+          .join("; ")
+      : "No 21 MA crossovers in period";
+  const barsText =
+    Array.isArray(benchmarkContext.recentBars) && benchmarkContext.recentBars.length > 0
+      ? JSON.stringify(benchmarkContext.recentBars)
+      : "[]";
+  return `
+    Benchmark Index (${benchmarkContext.label} / ${benchmarkContext.symbol}):
+    - Overall Price Action & Trend: ${benchmarkContext.trendStructure || "N/A"} | Period Return: ${benchmarkContext.periodReturnPct !== null ? `${benchmarkContext.periodReturnPct}%` : "N/A"}
+    - Swing Range: High ${benchmarkContext.periodHigh ?? "N/A"} (${benchmarkContext.periodHighDate || "?"}) | Low ${benchmarkContext.periodLow ?? "N/A"} (${benchmarkContext.periodLowDate || "?"}) | Max Drawdown in Period: ${benchmarkContext.maxDrawdownPct ?? "N/A"}%
+    - Current State vs 21 MA: ${benchmarkContext.currentRegime} (Close: ${benchmarkContext.currentClose}, 21 MA: ${benchmarkContext.currentMa21})
+    - Days Above 21 MA: ${benchmarkContext.daysAboveMa21} | Days Below 21 MA: ${benchmarkContext.daysBelowMa21}
+    - Key 21 MA Crossovers: ${crossoverText}
+    - Index Price Action Bars (date, OHLC, daily % change): ${barsText}
+  `.trim();
+}
+
 export async function getPortfolioAnalysis(
   apiKey,
   model,
@@ -1036,54 +1099,131 @@ export async function getPortfolioAnalysis(
   if (!apiKey)
     throw new Error("API Key is missing. Please add it in Settings.");
 
-  const positionsJson = JSON.stringify(
+  const currency = country === "IN" ? "₹" : "$";
+  const positionsJson = JSON.stringify((positions || []).map(mapPositionForPortfolioAi));
+
+  const timeframeLabel = capitalInfo.timeframeLabel || "All Time";
+  const scopeLabel = capitalInfo.scopeLabel || "All Stocks";
+  const benchmarkPromptBlock = formatBenchmarkContextPrompt(capitalInfo.benchmarkContext);
+  const holdStatsLine =
+    capitalInfo.avgWinnerHoldDays !== null && capitalInfo.avgWinnerHoldDays !== undefined
+      ? `Avg Winner Hold: ${capitalInfo.avgWinnerHoldDays}d | Avg Loser Hold: ${capitalInfo.avgLoserHoldDays ?? "N/A"}d`
+      : "Avg Hold Days: N/A";
+
+  let prompt = `
+    Act as a practical, no-fluff swing trading performance coach.
+    Analyze the trader's activity for the selected period and give clear, actionable coaching on what went well, recurring patterns, how positions are being held and managed, and how well they reacted to the benchmark index trend.
+
+    Country Context: ${country}
+    Timeframe Analyzed: ${timeframeLabel}
+    Stock Scope: ${scopeLabel}
+    Trades in Period: ${capitalInfo.totalTrades ?? positions?.length ?? 0} (${capitalInfo.closedCount ?? 0} closed, ${capitalInfo.openCount ?? 0} open)
+    Account Capital: ${currency}${Number(capitalInfo.capital || 0).toLocaleString()}
+    Period P&L: ${currency}${Number(capitalInfo.totalPnL || 0).toLocaleString()} (${Number(capitalInfo.returnPct || 0).toFixed(2)}% of capital)
+    Win Rate: ${capitalInfo.winRate}% | Profit Factor: ${capitalInfo.profitFactor}
+    Avg Win: ${currency}${capitalInfo.avgWin} | Avg Loss: ${currency}${capitalInfo.avgLoss}
+    ${holdStatsLine}
+    Open Risk: ${currency}${Number(capitalInfo.openRisk || 0).toLocaleString()} | Locked Profit: ${currency}${Number(capitalInfo.lockedProfit || 0).toLocaleString()}
+
+    ${benchmarkPromptBlock}
+
+    Trades Data (includes open, closed, and carried-over positions active in this period, with entryIndexRegime / exitIndexRegime vs 21 MA):
+    ${positionsJson}
+
+    Output MUST follow this EXACT 6-section markdown structure, using plain, direct language and citing actual stock symbols and numbers from the data:
+
+    ### HOW YOU'RE DOING
+    [2-3 sentences giving an honest verdict on the selected timeframe: net result, win/loss quality, and whether gains come from repeatable execution or a single outlier.]
+
+    ### WHAT WENT WELL
+    [2-3 bullet points highlighting specific winning setups, disciplined stops, good exits, or well-held winners (cite actual symbols/R-multiples).]
+
+    ### PATTERNS & AREAS TO IMPROVE
+    [2-3 bullet points identifying recurring patterns hurting results—e.g., stop-loss slips, letting losers run longer than winners, weak setups, or over-sizing/averaging down.]
+
+    ### INDEX ALIGNMENT & MARKET TIMING
+    [Evaluate how the trader reacted to the overall price action and 21 MA of ${capitalInfo.benchmarkContext?.label || "the Benchmark Index"}: Look at the index's trend structure, swing highs/lows, pullbacks/selloffs, and 21 MA crossovers. Did the trader reduce exposure, tighten stops, or exit into weakness when the index rolled over or broke below 21 MA? Or did they buy/hold aggressively into distribution/downtrends or get shaken out during a healthy uptrend? Cite specific trades and dates.]
+
+    ### HOW YOU'RE HOLDING POSITIONS
+    [Analyze holding durations (winners vs. losers), pyramiding/scaling behavior (buyCount/sellCount), and give specific advice on currently open positions (openRisk vs. lockedProfit, trailing stops, trimming vs. holding).]
+
+    ### NEXT STEPS
+    [2-3 concrete, specific rules or adjustments to apply in the next week/month.]
+
+    Avoid textbook jargon or generic lectures. Base every point strictly on the provided trades.
+  `;
+
+  try {
+    let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
+    const response = await fetchGemini(apiKey, prompt, modelToUse, true);
+    return response.rawText;
+  } catch (error) {
+    const errorMsg = error.message || "Unknown error";
+    const safeErrorMsg =
+      apiKey && apiKey.length > 5
+        ? errorMsg.replace(apiKey, "REDACTED")
+        : errorMsg;
+    throw new Error(safeErrorMsg, { cause: error });
+  }
+}
+
+export async function getStockTradeAnalysis(
+  apiKey,
+  model,
+  symbol,
+  positions,
+  capitalInfo,
+  country,
+) {
+  if (!apiKey)
+    throw new Error("API Key is missing. Please add it in Settings.");
+
+  const currency = country === "IN" ? "₹" : "$";
+  const benchmarkPromptBlock = formatBenchmarkContextPrompt(capitalInfo?.benchmarkContext);
+  const detailedTradesJson = JSON.stringify(
     (positions || []).map((p) => ({
-      symbol: p.symbol,
-      setup: p.setup,
-      isClosed: p.isClosed,
-      avgEntryPrice: p.avgEntryPrice,
-      avgExitPrice: p.avgExitPrice,
-      livePrice: p.livePrice,
-      totalPnL: p.totalPnL,
-      rMultiple: p.rMultiple,
-      notes: p.notes || "",
-      postMortem: p.postMortem || "",
-      transactionsCount: p.transactions?.length || 0,
+      ...mapPositionForPortfolioAi(p),
+      openQty: p.openQty,
+      totalBought: p.totalBought,
+      totalSold: p.totalSold,
+      transactions: (p.transactions || []).map((t) => ({
+        type: t.type,
+        date: t.date,
+        price: t.price,
+        qty: t.qty,
+        indexRegime: t.indexRegime || null,
+        indexPctFromMa21: t.indexPctFromMa21 ?? null,
+      })),
     })),
   );
 
-  let prompt = `
-    Act as a disciplined swing trading performance coach and risk architect (strongly grounded in Minervini's SEPA and O'Neil's CANSLIM).
-    Conduct a comprehensive review of the trader's logged positions and setups.
-    
+  const prompt = `
+    Act as a practical, no-fluff swing trading performance coach conducting an in-depth single-stock trade review.
+    Symbol: ${symbol}
     Country Context: ${country}
-    Account Capital: ${country === "IN" ? "₹" : "$"}${capitalInfo.capital.toLocaleString()}
-    Total Portfolio P&L: ${country === "IN" ? "₹" : "$"}${capitalInfo.totalPnL.toLocaleString()} (${capitalInfo.returnPct.toFixed(2)}% return)
-    Win Rate: ${capitalInfo.winRate}%
-    Profit Factor: ${capitalInfo.profitFactor}
-    Average Win: ${capitalInfo.avgWin}
-    Average Loss: ${capitalInfo.avgLoss}
-    
-    Logged Positions Data:
-    ${positionsJson}
-    
-    Your mission is to analyze this data and generate a clear, highly professional portfolio performance critique.
-    
-    Output MUST follow this EXACT 4-section markdown structure:
-    
-    ### PROCESS ADHERENCE
-    [Analyze the trader's discipline in terms of risk mitigation. Look at their stop losses, their wins vs losses, and average losses. Highlight if they are taking large losses compared to wins.]
-    
-    ### SETUP EFFICIENCY
-    [Break down setup performance based on setup names. Identify which setups are yielding the highest R-multiples and which ones are underperforming or dragging down performance.]
-    
-    ### TACTICAL INSIGHTS
-    [Provide 2-3 specific, data-driven tactical recommendations (e.g., 'reduce exposure on setup X', 'tighten stops on setup Y', 'pyramid more aggressively when setup Z moves in your favor').]
-    
-    ### PSYCHOLOGICAL EDGE
-    [Provide 1-2 sentences of psychological coaching based on the trade notes/reflections and win-loss streaks.]
-    
-    Keep the tone objective, analytical, and process-driven. Do not write generic advice. Customize it directly to the metrics and setups provided.
+    Timeframe Context: ${capitalInfo?.timeframeLabel || "All Time"}
+    Account Capital: ${currency}${Number(capitalInfo?.capital || 0).toLocaleString()}
+
+    ${benchmarkPromptBlock}
+
+    Detailed Trade & Transaction History for ${symbol} (includes each transaction's indexRegime vs 21 MA):
+    ${detailedTradesJson}
+
+    Output MUST follow this EXACT 4-section markdown structure, referencing exact dates, prices, quantities, stop levels, index alignment, and holding days from the data:
+
+    ### TRADE SUMMARY & VERDICT
+    [2 sentences summarizing overall execution on ${symbol} (closed vs. open status, P&L, R-multiple, holding days, and whether it was handled well).]
+
+    ### ENTRY & POSITION BUILDING
+    [Analyze the buy transactions: initial entry, any pyramiding or averaging down (buying below avg entry), position sizing, and whether entries occurred with the benchmark index Above or Below its 21 MA.]
+
+    ### HOLDING, STOP & INDEX MANAGEMENT
+    [Review how the position was held over time: initialStopLoss vs. activeStopLoss, partial trims/exits, whether stops were respected/trailed or widened, and how you reacted to the benchmark index's overall price action (pullbacks, swing breakdowns, rallies, and 21 MA) during the hold.]
+
+    ### HOW TO HANDLE THIS BETTER
+    [If any position in ${symbol} is still OPEN, give concrete next steps for managing it right now (stop placement, openRisk vs. lockedProfit, trim/hold criteria, and current index 21 MA context). If CLOSED, give 2-3 specific improvements for the next time a similar setup appears.]
+
+    Keep every point grounded in the exact numbers provided. Do not invent price levels not supported by the data.
   `;
 
   try {

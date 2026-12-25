@@ -1,4 +1,4 @@
-# TradeClarity.market (v3.5.0)
+# TradeClarity.market (v3.5.2)
 
 **Your disciplined path to smarter trades.**
 

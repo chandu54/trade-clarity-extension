@@ -710,7 +710,6 @@ function AppContent() {
             onAnalyze={() => modals.setShowAnalyze(true)}
             onBulkAnalyze={handleBulkAnalyze}
             onShowAnalytics={() => modals.setShowAnalytics(true)}
-            onShowWeeklyFeedback={() => modals.setShowWeeklyFeedback(true)}
           />
 
           <StockGrid
@@ -760,6 +759,7 @@ function AppContent() {
           setData={setData} 
           quickLogSymbol={quickLogSymbol} 
           onClearQuickLog={() => setQuickLogSymbol(null)} 
+          onShowWeeklyFeedback={() => modals.setShowWeeklyFeedback(true)}
         />
       )}
 

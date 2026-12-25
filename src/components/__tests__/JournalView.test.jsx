@@ -55,7 +55,8 @@ vi.mock('../../utils/yahooFinanceMap', () => ({
 
 // Mock AI service
 vi.mock('../../services/ai', () => ({
-  getPortfolioAnalysis: vi.fn().mockResolvedValue('Mock AI Audit Critique Report')
+  getPortfolioAnalysis: vi.fn().mockResolvedValue('Mock AI Audit Critique Report'),
+  getStockTradeAnalysis: vi.fn().mockResolvedValue('Mock Per-Stock Deep Dive Report')
 }));
 
 // Mock contexts
@@ -242,6 +243,34 @@ describe('JournalView', () => {
       expect(screen.getByText('Mock AI Audit Critique Report')).toBeDefined();
     });
     expect(getPortfolioAnalysis).toHaveBeenCalled();
+
+    // Switch AI Insights stock scope to Specific Stock -> AAPL for per-stock deep dive
+    const { getStockTradeAnalysis } = await import('../../services/ai');
+    const scopeSelect = screen.getByLabelText('AI Insights Stock Scope');
+    fireEvent.change(scopeSelect, { target: { value: 'stock' } });
+
+    const stockSearchInput = screen.getByLabelText('Search Specific Stock');
+    fireEvent.change(stockSearchInput, { target: { value: 'TSLA' } });
+    expect(screen.getByText(/No positions observed for "TSLA" in the selected date range/i)).toBeDefined();
+
+    fireEvent.change(stockSearchInput, { target: { value: 'AAPL' } });
+    fireEvent.click(screen.getAllByText('Analyse Trades')[0]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Mock Per-Stock Deep Dive Report')).toBeDefined();
+    });
+    expect(getStockTradeAnalysis).toHaveBeenCalledWith(
+      'test-key',
+      'gemini-2.5-flash',
+      'AAPL',
+      expect.arrayContaining([expect.objectContaining({ symbol: 'AAPL' })]),
+      expect.objectContaining({ timeframeLabel: 'All Time', scopeLabel: 'Specific Stock (AAPL)', totalTrades: 1 }),
+      'US'
+    );
+
+    // Click Expand AI Insights button and verify modal opens with report
+    fireEvent.click(screen.getByLabelText('Expand AI Insights'));
+    expect(screen.getAllByText('Mock Per-Stock Deep Dive Report').length).toBe(2);
   });
 
   it('renders visual candlestick cards with premium position statistics on Snapshot tab', async () => {

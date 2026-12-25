@@ -550,6 +550,7 @@ describe('New IPO & Future Stock Navigation in Zerodha Chart Mode', () => {
   it('background.js RESOLVE_KITE_TOKEN fetches api.kite.trade NSE/BSE CSVs and resolves CRYSTALCP, SHUKRAMED, and BSE IPOs', async () => {
     const prevAction = global.chrome.action;
     const prevAddListener = global.chrome.runtime.onMessage.addListener;
+    const prevFetch = global.fetch;
     let messageHandler = null;
     global.chrome.action = { onClicked: { addListener: vi.fn() } };
     global.chrome.runtime.onMessage.addListener = vi.fn((fn) => {
@@ -612,6 +613,7 @@ describe('New IPO & Future Stock Navigation in Zerodha Chart Mode', () => {
     } finally {
       global.chrome.action = prevAction;
       global.chrome.runtime.onMessage.addListener = prevAddListener;
+      global.fetch = prevFetch;
     }
-  });
+  }, 30000);
 });

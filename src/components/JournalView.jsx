@@ -5,11 +5,51 @@ import Modal from './Modal';
 import { fetchStockQuotes, fetchStockData } from '../utils/yahooFinanceMap';
 import MovingAverageRibbon from './MovingAverageRibbon';
 import BirdsEyeGrid from './BirdsEyeGrid';
-import { getPortfolioAnalysis, getRiskSuggestions } from '../services/ai';
+import { getPortfolioAnalysis, getStockTradeAnalysis, getRiskSuggestions } from '../services/ai';
+import { getAiDateRange, filterPositionsForAiRange, computeAiPeriodSummary, computeBenchmarkRegime, getBenchmarkFetchRange } from '../utils/aiInsightsFilter';
 import BenchmarkComparisonChart from './BenchmarkComparisonChart';
 import EditStockModal from './EditStockModal';
 import ImportTradesModal from './ImportTradesModal';
+import AnalyticsWidgetCard from './AnalyticsWidgetCard';
 import { getLatestWeekKey, getWeekRangeLabel } from '../utils/weekHelpers';
+
+const ANALYTICS_LAYOUT_STORAGE_KEY = 'tc_journal_analytics_layout_v1';
+const ANALYTICS_WIDGET_IDS = ['stats', 'benchmark', 'leaderboard', 'ai_insights'];
+const DEFAULT_ANALYTICS_LAYOUT = {
+  order: ['stats', 'benchmark', 'leaderboard', 'ai_insights'],
+  sizes: {
+    stats: { colSpan: 4, minHeight: null },
+    benchmark: { colSpan: 8, minHeight: null },
+    leaderboard: { colSpan: 6, minHeight: null },
+    ai_insights: { colSpan: 6, minHeight: null },
+  },
+};
+
+const loadAnalyticsLayout = () => {
+  try {
+    const raw = localStorage.getItem(ANALYTICS_LAYOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_ANALYTICS_LAYOUT;
+    const parsed = JSON.parse(raw);
+    const validOrder = Array.isArray(parsed?.order)
+      ? parsed.order.filter((id) => ANALYTICS_WIDGET_IDS.includes(id))
+      : [];
+    const mergedOrder = [...new Set([...validOrder, ...ANALYTICS_WIDGET_IDS])];
+    const sizes = {};
+    ANALYTICS_WIDGET_IDS.forEach((id) => {
+      const def = DEFAULT_ANALYTICS_LAYOUT.sizes[id];
+      const saved = parsed?.sizes?.[id];
+      const colSpan = Number(saved?.colSpan);
+      const minHeight = saved?.minHeight !== null && saved?.minHeight !== undefined ? Number(saved.minHeight) : null;
+      sizes[id] = {
+        colSpan: Number.isFinite(colSpan) ? Math.min(12, Math.max(3, colSpan)) : def.colSpan,
+        minHeight: Number.isFinite(minHeight) && minHeight >= 220 ? Math.min(900, minHeight) : null,
+      };
+    });
+    return { order: mergedOrder, sizes };
+  } catch (_e) {
+    return DEFAULT_ANALYTICS_LAYOUT;
+  }
+};
 import { isLiquidEtf } from '../utils/fifoPositionMatcher';
 import { mapMovingAverageBucket } from '../utils/metrics';
 
@@ -240,7 +280,13 @@ const TICKER_COLORS = {
   '^DJI': '#ef4444'  // Crimson/Red
 };
 
-export default function JournalView({ country, data, setData, quickLogSymbol = null, onClearQuickLog = null }) {
+const BENCHMARK_PROXY_MAP = {
+  '^CNXSC': { symbol: 'HDFCSML250.NS', ratio: 105 },
+  '^CRSMID': { symbol: 'MOM100.NS', ratio: 925 },
+  'NIFTYMIDSML400.NS': { symbol: 'MIDSMALL.NS', ratio: 392 }
+};
+
+export default function JournalView({ country, data, setData, quickLogSymbol = null, onClearQuickLog = null, onShowWeeklyFeedback = null }) {
   const { confirm } = useConfirm();
   const { showToast } = useToast();
   const isAiBlocked = checkIsAiBlocked(data?.aiSettings?.aiState?.blockedUntil);
@@ -264,7 +310,56 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [analyticsStartDate, setAnalyticsStartDate] = useState('');
+  const [streakWindow, setStreakWindow] = useState('10'); // '10' | '20' | 'all'
+  const [streakDisplayMode, setStreakDisplayMode] = useState('dots'); // 'dots' | 'bars'
+  const [hoveredStreakTradeId, setHoveredStreakTradeId] = useState(null);
+  const [selectedStreakTradeId, setSelectedStreakTradeId] = useState(null);
+  const [analyticsLayout, setAnalyticsLayout] = useState(loadAnalyticsLayout);
+  const [draggedWidgetId, setDraggedWidgetId] = useState(null);
+  const [dragOverWidgetId, setDragOverWidgetId] = useState(null);
   const [selectedWeek, setSelectedWeek] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ANALYTICS_LAYOUT_STORAGE_KEY, JSON.stringify(analyticsLayout));
+    } catch (_e) {}
+  }, [analyticsLayout]);
+
+  const handleWidgetDrop = useCallback((_e, targetId) => {
+    setAnalyticsLayout((prev) => {
+      const sourceId = draggedWidgetId;
+      if (!sourceId || sourceId === targetId) return prev;
+      const nextOrder = [...prev.order];
+      const fromIdx = nextOrder.indexOf(sourceId);
+      const toIdx = nextOrder.indexOf(targetId);
+      if (fromIdx === -1 || toIdx === -1) return prev;
+      const [moved] = nextOrder.splice(fromIdx, 1);
+      nextOrder.splice(toIdx, 0, moved);
+      return { ...prev, order: nextOrder };
+    });
+    setDraggedWidgetId(null);
+    setDragOverWidgetId(null);
+  }, [draggedWidgetId]);
+
+  const handleWidgetResizeCol = useCallback((id, nextColSpan) => {
+    setAnalyticsLayout((prev) => ({
+      ...prev,
+      sizes: {
+        ...prev.sizes,
+        [id]: { ...prev.sizes[id], colSpan: Math.min(12, Math.max(3, nextColSpan)) },
+      },
+    }));
+  }, []);
+
+  const handleWidgetResizeHeight = useCallback((id, nextHeight) => {
+    setAnalyticsLayout((prev) => ({
+      ...prev,
+      sizes: {
+        ...prev.sizes,
+        [id]: { ...prev.sizes[id], minHeight: Math.min(900, Math.max(220, nextHeight)) },
+      },
+    }));
+  }, []);
 
   // Refs for shortcuts
   const searchInputRef = useRef(null);
@@ -324,11 +419,17 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     });
   }, [country]);
 
-  // Click outside compare dropdown logic
+  const [showAiStockDropdown, setShowAiStockDropdown] = useState(false);
+  const aiStockDropdownRef = useRef(null);
+
+  // Click outside compare & AI stock dropdowns logic
   useEffect(() => {
     function handleClickOutside(event) {
       if (compareDropdownRef.current && !compareDropdownRef.current.contains(event.target)) {
         setShowCompareDropdown(false);
+      }
+      if (aiStockDropdownRef.current && !aiStockDropdownRef.current.contains(event.target)) {
+        setShowAiStockDropdown(false);
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
@@ -338,6 +439,12 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
   // AI portfolio analysis insights states
   const [aiInsights, setAiInsights] = useState('');
   const [aiInsightsLoading, setAiInsightsLoading] = useState(false);
+  const [showAiInsightsModal, setShowAiInsightsModal] = useState(false);
+  const [aiDatePreset, setAiDatePreset] = useState(isTest ? 'all' : 'month');
+  const [aiCustomStartDate, setAiCustomStartDate] = useState('');
+  const [aiCustomEndDate, setAiCustomEndDate] = useState('');
+  const [aiScopeMode, setAiScopeMode] = useState('all'); // 'all' | 'winners' | 'losers' | 'stock'
+  const [aiStockSearch, setAiStockSearch] = useState('');
 
   // Column definitions
   const ALL_COLUMNS = {
@@ -478,6 +585,11 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
       return;
     }
 
+    if (aiScopedPositions.length === 0) {
+      showToast("No trades found for the selected timeframe and stock scope.", "warning");
+      return;
+    }
+
     const apiKey = data?.aiSettings?.apiKey;
     if (!apiKey) {
       showToast("Google Gemini API Key is missing. Please add it in Settings.", "error");
@@ -487,18 +599,110 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
     setAiInsightsLoading(true);
     try {
+      let ctxSymbol = country === 'IN' ? '^CNXSC' : '^GSPC';
+      let ctxLabel = country === 'IN' ? 'Nifty Smallcap 100' : 'S&P 500';
+      let ctxCandles = benchmarkPriceDataMap[ctxSymbol]?.candlesticks;
+      if (!Array.isArray(ctxCandles) || ctxCandles.length < 25) {
+        try {
+          const fetchRange = getBenchmarkFetchRange(aiDatePreset, aiDateRange.startStr);
+          const proxyInfo = BENCHMARK_PROXY_MAP[ctxSymbol];
+          const symbolsToFetch = [
+            ctxSymbol,
+            ...(proxyInfo ? [proxyInfo.symbol] : []),
+            ...(country === 'IN' ? ['^NSEI'] : [])
+          ];
+          const fetched = await fetchStockData(symbolsToFetch, country, fetchRange);
+          const resultMap = {};
+          (fetched || []).forEach(item => {
+            if (item?.symbol) resultMap[item.symbol] = item;
+          });
+
+          const directMatch = resultMap[ctxSymbol];
+          if (directMatch?.candlesticks?.length >= 25) {
+            ctxCandles = directMatch.candlesticks;
+          } else if (proxyInfo && resultMap[proxyInfo.symbol]?.candlesticks?.length >= 21) {
+            const proxyRes = resultMap[proxyInfo.symbol];
+            const ratio = directMatch?.currentPrice && proxyRes?.currentPrice
+              ? directMatch.currentPrice / proxyRes.currentPrice
+              : proxyInfo.ratio;
+            ctxCandles = proxyRes.candlesticks.map(c => ({
+              ...c,
+              open: c.open * ratio,
+              high: c.high * ratio,
+              low: c.low * ratio,
+              close: c.close * ratio
+            }));
+          } else if (country === 'IN' && resultMap['^NSEI']?.candlesticks?.length >= 21) {
+            ctxSymbol = '^NSEI';
+            ctxLabel = 'Nifty 50';
+            ctxCandles = resultMap['^NSEI'].candlesticks;
+          } else if (directMatch?.candlesticks?.length) {
+            ctxCandles = directMatch.candlesticks;
+          }
+        } catch (err) {
+          console.warn('Benchmark context fetch skipped for AI insights:', err);
+        }
+      }
+
+      const benchmarkContext = computeBenchmarkRegime(ctxCandles, ctxSymbol, ctxLabel, aiDateRange);
+      const { getStateOnDate, ...benchmarkSummary } = benchmarkContext;
+
+      const enrichedPositions = aiScopedPositions.map(p => {
+        const txs = Array.isArray(p.transactions) ? p.transactions : [];
+        const enrichedTxs = txs.map(t => {
+          const st = getStateOnDate(t?.date);
+          return st ? { ...t, indexRegime: st.regime, indexPctFromMa21: st.pctFromMa21 } : t;
+        });
+        const buys = enrichedTxs.filter(t => t?.type === 'Buy');
+        const sells = enrichedTxs.filter(t => t?.type === 'Sell');
+        const entryState = getStateOnDate(buys[0]?.date || p.entryDate);
+        const exitState = p.isClosed ? getStateOnDate(sells[sells.length - 1]?.date || p.exitDate) : null;
+        return {
+          ...p,
+          transactions: enrichedTxs,
+          entryIndexRegime: entryState ? `${entryState.regime} (${entryState.pctFromMa21 >= 0 ? '+' : ''}${entryState.pctFromMa21}%)` : null,
+          exitIndexRegime: exitState ? `${exitState.regime} (${exitState.pctFromMa21 >= 0 ? '+' : ''}${exitState.pctFromMa21}%)` : null
+        };
+      });
+
+      const scopeLabel = aiScopeMode === 'winners'
+        ? 'Only Winners'
+        : aiScopeMode === 'losers'
+          ? 'Only Losers'
+          : aiScopeMode === 'stock'
+            ? `Specific Stock (${aiStockSearch.trim().toUpperCase()})`
+            : 'All Stocks';
       const capitalInfo = {
         capital: accountCapital,
-        totalPnL: analyticsDashboardMetrics.totalPnL,
-        returnPct: analyticsDashboardMetrics.returnPct,
-        winRate: analyticsMetrics.winRate,
-        profitFactor: analyticsMetrics.profitFactor,
-        avgWin: analyticsMetrics.avgWin,
-        avgLoss: analyticsMetrics.avgLoss
+        timeframeLabel: aiDateRange.label,
+        scopeLabel,
+        totalTrades: aiPeriodSummary.totalTrades,
+        closedCount: aiPeriodSummary.closedCount,
+        openCount: aiPeriodSummary.openCount,
+        totalPnL: aiPeriodSummary.totalPnL,
+        returnPct: aiPeriodSummary.returnPct,
+        winRate: aiPeriodSummary.winRate,
+        profitFactor: aiPeriodSummary.profitFactor,
+        avgWin: aiPeriodSummary.avgWin,
+        avgLoss: aiPeriodSummary.avgLoss,
+        openRisk: aiPeriodSummary.openRisk,
+        lockedProfit: aiPeriodSummary.lockedProfit,
+        avgWinnerHoldDays: aiPeriodSummary.avgWinnerHoldDays,
+        avgLoserHoldDays: aiPeriodSummary.avgLoserHoldDays,
+        benchmarkContext: benchmarkSummary
       };
-      const report = await getPortfolioAnalysis(apiKey, model, analyticsPositions, capitalInfo, country);
+      const matchedSymbols = Array.from(new Set(enrichedPositions.map(p => p.symbol).filter(Boolean)));
+      const isSingleStockDeepDive = aiScopeMode === 'stock' && matchedSymbols.length === 1;
+      const report = isSingleStockDeepDive
+        ? await getStockTradeAnalysis(apiKey, model, matchedSymbols[0], enrichedPositions, capitalInfo, country)
+        : await getPortfolioAnalysis(apiKey, model, enrichedPositions, capitalInfo, country);
       setAiInsights(report);
-      showToast("Successfully generated AI Portfolio Insights!", "success");
+      showToast(
+        isSingleStockDeepDive
+          ? `Successfully generated AI Deep Dive for ${matchedSymbols[0]}!`
+          : "Successfully generated AI Portfolio Insights!",
+        "success"
+      );
     } catch (e) {
       showToast(e.message || "Failed to generate AI insights", "error");
     } finally {
@@ -1306,6 +1510,47 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     });
   }, [calculatedPositions, activeAnalyticsStartDate]);
 
+  // AI Insights timeframe & per-stock scoping (independent of Benchmark Horizon Start)
+  const aiDateRange = useMemo(
+    () => getAiDateRange(aiDatePreset, aiCustomStartDate, aiCustomEndDate),
+    [aiDatePreset, aiCustomStartDate, aiCustomEndDate]
+  );
+
+  const aiFilteredPositions = useMemo(
+    () => filterPositionsForAiRange(calculatedPositions, aiDateRange),
+    [calculatedPositions, aiDateRange]
+  );
+
+  const aiAvailableSymbols = useMemo(() => {
+    const syms = new Set();
+    aiFilteredPositions.forEach(p => {
+      if (p?.symbol) syms.add(p.symbol);
+    });
+    return Array.from(syms).sort();
+  }, [aiFilteredPositions]);
+
+  const aiScopedPositions = useMemo(() => {
+    if (aiScopeMode === 'winners') {
+      return aiFilteredPositions.filter(p => Number(p.totalPnL || 0) > 0.01);
+    }
+    if (aiScopeMode === 'losers') {
+      return aiFilteredPositions.filter(p => Number(p.totalPnL || 0) < -0.01);
+    }
+    if (aiScopeMode === 'stock') {
+      const q = aiStockSearch.trim().toUpperCase();
+      if (!q) return [];
+      const exactMatches = aiFilteredPositions.filter(p => p.symbol?.toUpperCase() === q);
+      if (exactMatches.length > 0) return exactMatches;
+      return aiFilteredPositions.filter(p => p.symbol?.toUpperCase().includes(q));
+    }
+    return aiFilteredPositions;
+  }, [aiFilteredPositions, aiScopeMode, aiStockSearch]);
+
+  const aiPeriodSummary = useMemo(
+    () => computeAiPeriodSummary(aiScopedPositions, accountCapital),
+    [aiScopedPositions, accountCapital]
+  );
+
   const benchmarkTimeframe = useMemo(() => {
     if (!activeAnalyticsStartDate) return '3mo';
     const start = new Date(activeAnalyticsStartDate);
@@ -1358,16 +1603,10 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     }
     setBenchmarkLoading(true);
     try {
-      const PROXY_MAP = {
-        "^CNXSC": { symbol: "HDFCSML250.NS", ratio: 105 },
-        "^CRSMID": { symbol: "MOM100.NS", ratio: 925 },
-        "NIFTYMIDSML400.NS": { symbol: "MIDSMALL.NS", ratio: 392 }
-      };
-
       const symbolsToFetch = [...selectedTickers];
       selectedTickers.forEach(ticker => {
-        if (PROXY_MAP[ticker]) {
-          const proxySym = PROXY_MAP[ticker].symbol;
+        if (BENCHMARK_PROXY_MAP[ticker]) {
+          const proxySym = BENCHMARK_PROXY_MAP[ticker].symbol;
           if (!symbolsToFetch.includes(proxySym)) {
             symbolsToFetch.push(proxySym);
           }
@@ -1384,8 +1623,8 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
       const newMap = {};
       selectedTickers.forEach(ticker => {
-        if (PROXY_MAP[ticker]) {
-          const { symbol: proxySym, ratio } = PROXY_MAP[ticker];
+        if (BENCHMARK_PROXY_MAP[ticker]) {
+          const { symbol: proxySym, ratio } = BENCHMARK_PROXY_MAP[ticker];
           const proxyRes = resultMap[proxySym];
           if (proxyRes) {
             const scaledCandlesticks = (proxyRes.candlesticks || []).map(c => ({
@@ -1617,41 +1856,132 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
     };
   }, [analyticsPositions]);
 
-  // Analytics specific win/loss streak bullets
-  const analyticsStreakSparks = useMemo(() => {
-    return analyticsPositions
-      .filter(p => p.isClosed)
-      .slice(0, 8)
-      .reverse();
-  }, [analyticsPositions]);
+  // Chronologically sorted Win/Loss Streak stats (oldest -> newest by actual close date)
+  const analyticsStreakStats = useMemo(() => {
+    const getCloseSortKey = (pos) => {
+      const txs = Array.isArray(pos?.transactions) ? pos.transactions : [];
+      const sellDates = txs
+        .filter(t => t && t.type === 'Sell' && t.date)
+        .map(t => String(t.timestamp || t.date))
+        .sort();
+      if (sellDates.length > 0) return sellDates[sellDates.length - 1];
+      if (pos?.exitDate) return String(pos.exitDate);
+      const anyDates = txs
+        .filter(t => t && t.date)
+        .map(t => String(t.timestamp || t.date))
+        .sort();
+      if (anyDates.length > 0) return anyDates[anyDates.length - 1];
+      return String(pos?.entryDate || '');
+    };
 
-  // Analytics specific current streak
-  const analyticsCurrentStreak = useMemo(() => {
-    const closed = analyticsPositions.filter(p => p.isClosed);
-    if (closed.length === 0) return { type: 'neutral', count: 0 };
-    
+    const classify = (pos) => {
+      const pnl = Number(pos?.totalPnL || 0);
+      if (pnl > 0.01) return 'win';
+      if (pnl < -0.01) return 'loss';
+      return 'be';
+    };
+
+    const orderedClosed = analyticsPositions
+      .filter(p => p && p.isClosed)
+      .map(p => ({ pos: p, closeKey: getCloseSortKey(p), outcome: classify(p) }))
+      .sort((a, b) => {
+        const keyCmp = a.closeKey.localeCompare(b.closeKey);
+        if (keyCmp !== 0) return keyCmp;
+        return String(a.pos.id || '').localeCompare(String(b.pos.id || ''));
+      })
+      .map(({ pos, closeKey, outcome }) => ({
+        ...pos,
+        _closeDate: closeKey ? closeKey.slice(0, 10) : '',
+        _outcome: outcome
+      }));
+
+    if (orderedClosed.length === 0) {
+      return {
+        orderedClosed: [],
+        currentStreak: { type: 'neutral', count: 0, activeIds: new Set() }
+      };
+    }
+
+    // Current streak: walk backwards from the newest closed trade (skipping breakevens)
     let count = 0;
     let type = null;
-    
-    for (let i = 0; i < closed.length; i++) {
-      const p = closed[i];
-      const isWin = p.totalPnL > 0.01;
-      const isLoss = p.totalPnL < -0.01;
-      
-      if (!isWin && !isLoss) continue;
-      
-      const currentType = isWin ? 'win' : 'loss';
+    const activeIds = new Set();
+
+    for (let i = orderedClosed.length - 1; i >= 0; i--) {
+      const p = orderedClosed[i];
+      if (p._outcome === 'be') continue;
+
       if (type === null) {
-        type = currentType;
+        type = p._outcome;
         count = 1;
-      } else if (type === currentType) {
+        activeIds.add(p.id);
+      } else if (type === p._outcome) {
         count++;
+        activeIds.add(p.id);
       } else {
         break;
       }
     }
-    return { type: type || 'neutral', count };
+
+    return {
+      orderedClosed,
+      currentStreak: { type: type || 'neutral', count, activeIds }
+    };
   }, [analyticsPositions]);
+
+  // Analytics specific current streak (kept for badge/insight consumers)
+  const analyticsCurrentStreak = analyticsStreakStats.currentStreak;
+
+  // Visible slice for the streak log based on selected window (10 | 20 | all)
+  const visibleStreakTrades = useMemo(() => {
+    const all = analyticsStreakStats.orderedClosed;
+    if (streakWindow === 'all') return all;
+    const n = Number(streakWindow) || 10;
+    return all.slice(-n);
+  }, [analyticsStreakStats.orderedClosed, streakWindow]);
+
+  const visibleStreakSummary = useMemo(() => {
+    let bestWinStreak = 0;
+    let maxLossStreak = 0;
+    let runW = 0;
+    let runL = 0;
+    let wins = 0;
+
+    visibleStreakTrades.forEach(p => {
+      if (p._outcome === 'win') {
+        wins++;
+        runW++;
+        runL = 0;
+        if (runW > bestWinStreak) bestWinStreak = runW;
+      } else if (p._outcome === 'loss') {
+        runL++;
+        runW = 0;
+        if (runL > maxLossStreak) maxLossStreak = runL;
+      }
+    });
+
+    const winRate = visibleStreakTrades.length > 0
+      ? Math.round((wins / visibleStreakTrades.length) * 100)
+      : 0;
+
+    return { bestWinStreak, maxLossStreak, winRate };
+  }, [visibleStreakTrades]);
+
+  const visibleStreakWinRate = visibleStreakSummary.winRate;
+
+  const activeStreakTrade = useMemo(() => {
+    const list = visibleStreakTrades;
+    if (list.length === 0) return null;
+    if (hoveredStreakTradeId) {
+      const hovered = list.find(p => p.id === hoveredStreakTradeId);
+      if (hovered) return hovered;
+    }
+    if (selectedStreakTradeId) {
+      const selected = list.find(p => p.id === selectedStreakTradeId);
+      if (selected) return selected;
+    }
+    return list[list.length - 1];
+  }, [visibleStreakTrades, hoveredStreakTradeId, selectedStreakTradeId]);
 
   // Analytics specific dashboard metrics
   const analyticsDashboardMetrics = useMemo(() => {
@@ -2536,6 +2866,23 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
             </div>
           )}
 
+          {/* Weekly Notes & Reflection */}
+          {onShowWeeklyFeedback && (
+            <div
+              role="button"
+              onClick={onShowWeeklyFeedback}
+              title="Open Weekly Journal & Reflection"
+              className="flex items-center gap-1.5 cursor-pointer border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/80 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 px-3 py-1.5 rounded-md text-xs font-extrabold text-indigo-600 dark:text-indigo-300 shadow-sm transition-all"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z" />
+                <path d="M8 7h6" />
+                <path d="M8 11h8" />
+              </svg>
+              <span>Weekly Notes</span>
+            </div>
+          )}
+
           {/* Log Position Custom Div Button */}
           <div 
             role="button"
@@ -3203,12 +3550,34 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
 
       {/* ANALYTICS TAB VIEW */}
       {activeJournalTab === 'analytics' && (
-        <div className="flex flex-col gap-6 animate-fadeIn">
+        <div className="flex flex-col gap-5 animate-fadeIn">
+          {/* 12-Column Draggable & Resizable Analytics Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            {analyticsLayout.order.map((widgetId) => {
+              const size = analyticsLayout.sizes[widgetId] || DEFAULT_ANALYTICS_LAYOUT.sizes[widgetId];
+              const commonCardProps = {
+                id: widgetId,
+                colSpan: size.colSpan,
+                minHeight: size.minHeight,
+                isDragging: draggedWidgetId === widgetId,
+                isDragOver: dragOverWidgetId === widgetId && draggedWidgetId !== widgetId,
+                onDragStart: (id) => setDraggedWidgetId(id),
+                onDragOver: (_e, id) => {
+                  if (draggedWidgetId && draggedWidgetId !== id) setDragOverWidgetId(id);
+                },
+                onDrop: handleWidgetDrop,
+                onDragEnd: () => {
+                  setDraggedWidgetId(null);
+                  setDragOverWidgetId(null);
+                },
+                onResizeCol: handleWidgetResizeCol,
+                onResizeHeight: handleWidgetResizeHeight,
+              };
 
-          {/* Row 1: 30% stats, 70% benchmark chart */}
-          <div className="grid grid-cols-1 lg:grid-cols-10 gap-6">
-            {/* Column 1: Performance stats list & Win/Loss Streak (30%) */}
-            <div className="lg:col-span-3 bg-[var(--panel)] p-4 rounded-xl border border-[var(--border)] flex flex-col gap-3.5 shadow-sm">
+              if (widgetId === 'stats') {
+                return (
+                  <AnalyticsWidgetCard key="stats" label="Performance Stats" {...commonCardProps}>
+                    <div className="flex-1 bg-[var(--panel)] p-4 rounded-xl border border-[var(--border)] flex flex-col gap-3.5 shadow-sm">
               <h3 className="text-xs font-black text-slate-500 dark:text-slate-400 border-b border-[var(--border)] pb-2 flex items-center gap-1.5">
                 <IconTrendingUp className="w-4 h-4" /> Performance Stats
               </h3>
@@ -3275,38 +3644,331 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
                 </div>
               </div>
 
-              {/* Streak Sparkline inside stats panel */}
-              <div className="mt-2 pt-4 border-t border-[var(--border)]">
-                <div className="flex justify-between items-center mb-2.5">
-                  <span className="text-[10px] font-black text-slate-500 dark:text-slate-400">Win/Loss Streak Log</span>
-                  {analyticsCurrentStreak.count > 0 && (
-                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${analyticsCurrentStreak.type === 'win' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-rose-500/10 text-rose-500'}`}>
-                      {analyticsCurrentStreak.count} {analyticsCurrentStreak.type === 'win' ? 'Wins' : 'Losses'}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {analyticsStreakSparks.length > 0 ? analyticsStreakSparks.map((pos) => {
-                    const isWin = pos.totalPnL > 0.01;
-                    return (
-                      <span 
-                        key={pos.id} 
-                        className={`w-3 h-3 rounded-full flex-shrink-0 cursor-help ${
-                          isWin 
-                            ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.5)]' 
-                            : 'bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.5)]'
-                        }`} 
-                        title={`${pos.symbol}: ${isWin ? 'Win' : 'Loss'} (${pos.totalPnL > 0 ? '+' : ''}${pos.totalPnL.toFixed(2)})`}
-                      />
-                    );
-                  }) : (
-                    <span className="text-[11px] text-slate-400 font-semibold italic">No closed trades logged</span>
-                  )}
-                </div>
-              </div>
-            </div>
+              {/* Recent Streak Log inside stats panel */}
+              <div className="mt-1 pt-3 border-t border-[var(--border)] flex flex-col gap-2">
+                {/* Single-Row Header: Title + Window Dropdown · Best/Worst/WR · Dots/Bars + Current Streak */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="inline-flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-black text-slate-700 dark:text-slate-200 tracking-tight whitespace-nowrap">Streak Log</span>
+                    <div className="relative inline-flex items-center">
+                      <select
+                        aria-label="Streak window size"
+                        value={streakWindow}
+                        onChange={(e) => setStreakWindow(e.target.value)}
+                        style={{
+                          height: '24px',
+                          minHeight: '24px',
+                          padding: '0 20px 0 8px',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          lineHeight: '22px',
+                          borderRadius: '6px',
+                          width: 'auto',
+                        }}
+                        className="appearance-none bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-950/60 dark:hover:bg-slate-900 border border-[var(--border)] text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-[var(--primary)] transition-colors"
+                      >
+                        <option value="10" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">10</option>
+                        <option value="20" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">20</option>
+                        <option value="all" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">All</option>
+                      </select>
+                      <span className="absolute right-1.5 pointer-events-none text-slate-500 dark:text-slate-400">
+                        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="3" stroke="currentColor" className="w-2.5 h-2.5">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+                        </svg>
+                      </span>
+                    </div>
+                  </div>
 
-            <div className="lg:col-span-7 bg-[var(--panel)] p-3 rounded-xl border border-[var(--border)] flex flex-col gap-2.5 shadow-sm">
+                  {/* Polished Inline Summary Strip (scoped to selected 10 / 20 / All window) */}
+                  <div className="inline-flex items-center h-6 bg-slate-100/80 dark:bg-slate-950/45 border border-[var(--border)] rounded-lg p-0.5 gap-0.5 whitespace-nowrap text-[10px] leading-none">
+                    <span
+                      title={streakWindow === 'all' ? 'Longest winning streak across all filtered closed trades' : `Longest winning streak in last ${visibleStreakTrades.length} closed trades`}
+                      className="inline-flex items-center gap-1 h-full px-1.5 rounded bg-emerald-500/10 cursor-help"
+                    >
+                      <span className="text-slate-500 dark:text-slate-400 font-bold">Best</span>
+                      <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">{visibleStreakSummary.bestWinStreak}W</span>
+                    </span>
+                    <span
+                      title={streakWindow === 'all' ? 'Longest losing streak across all filtered closed trades' : `Longest losing streak in last ${visibleStreakTrades.length} closed trades`}
+                      className="inline-flex items-center gap-1 h-full px-1.5 rounded bg-rose-500/10 cursor-help"
+                    >
+                      <span className="text-slate-500 dark:text-slate-400 font-bold">Worst</span>
+                      <span className="font-mono font-black text-rose-600 dark:text-rose-400">{visibleStreakSummary.maxLossStreak}L</span>
+                    </span>
+                    <span className="w-px h-3 bg-slate-300/80 dark:bg-slate-700/80 mx-0.5" />
+                    <span
+                      title={streakWindow === 'all' ? 'Win rate across all filtered closed trades' : `Win rate across last ${visibleStreakTrades.length} closed trades`}
+                      className="inline-flex items-center gap-1 h-full px-1.5 rounded cursor-help"
+                    >
+                      <span className="text-slate-500 dark:text-slate-400 font-bold">WR</span>
+                      <span className={`font-mono font-black ${
+                        visibleStreakWinRate >= 50
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : visibleStreakWinRate >= 40
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                      }`}>
+                        {visibleStreakWinRate}%
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1.5">
+                    <div className="inline-flex items-center bg-slate-100 dark:bg-slate-950/45 border border-[var(--border)] p-0.5 rounded-lg gap-0.5" role="group" aria-label="Streak display mode">
+                      {[
+                        { id: 'dots', label: 'Dots', title: 'Outcome dots' },
+                        { id: 'bars', label: 'Bars', title: 'P&L magnitude bars' }
+                      ].map(({ id, label, title }) => {
+                        const active = streakDisplayMode === id;
+                        return (
+                          <div
+                            key={id}
+                            role="button"
+                            tabIndex={0}
+                            title={title}
+                            onClick={() => setStreakDisplayMode(id)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setStreakDisplayMode(id);
+                              }
+                            }}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold transition-all duration-150 whitespace-nowrap cursor-pointer select-none ${
+                              active
+                                ? 'bg-white dark:bg-slate-800 text-[var(--primary)] dark:text-[var(--primary-light)] shadow-sm border border-slate-200/50 dark:border-slate-700/20'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 border border-transparent'
+                            }`}
+                          >
+                            {label}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {analyticsCurrentStreak.count > 0 ? (
+                      <span
+                        title={`Active consecutive ${analyticsCurrentStreak.type === 'win' ? 'winning' : 'losing'} streak ending at your latest closed trade (breakeven trades are skipped)`}
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-full whitespace-nowrap border cursor-help ${
+                          analyticsCurrentStreak.type === 'win'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25'
+                        }`}
+                      >
+                        Current: {analyticsCurrentStreak.count} {analyticsCurrentStreak.type === 'win'
+                          ? (analyticsCurrentStreak.count === 1 ? 'Win' : 'Wins')
+                          : (analyticsCurrentStreak.count === 1 ? 'Loss' : 'Losses')}
+                      </span>
+                    ) : (
+                      <span
+                        title="No active winning or losing streak yet"
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-help whitespace-nowrap"
+                      >
+                        Neutral
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact Streak Visualization */}
+                <div
+                  className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-2.5 py-2 flex flex-col justify-center"
+                  onMouseLeave={() => setHoveredStreakTradeId(null)}
+                >
+                  {visibleStreakTrades.length > 0 ? (
+                    streakDisplayMode === 'dots' ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {visibleStreakTrades.map((pos) => {
+                          const isCurrent = analyticsCurrentStreak.activeIds.has(pos.id);
+                          const isActive = activeStreakTrade?.id === pos.id;
+                          const colorClass = pos._outcome === 'win'
+                            ? 'bg-emerald-500'
+                            : pos._outcome === 'loss'
+                              ? 'bg-rose-500'
+                              : 'bg-slate-400 dark:bg-slate-500';
+                          const ringClass = isActive
+                            ? 'ring-2 ring-slate-700 dark:ring-slate-200 ring-offset-2 ring-offset-slate-50 dark:ring-offset-slate-900 scale-110'
+                            : isCurrent
+                              ? pos._outcome === 'win'
+                                ? 'ring-2 ring-emerald-500/40 ring-offset-1 ring-offset-slate-50 dark:ring-offset-slate-900'
+                                : 'ring-2 ring-rose-500/40 ring-offset-1 ring-offset-slate-50 dark:ring-offset-slate-900'
+                              : '';
+                          return (
+                            <div
+                              key={pos.id}
+                              role="button"
+                              tabIndex={0}
+                              aria-label={`${pos.symbol} ${pos._closeDate || ''} ${pos._outcome}`}
+                              onMouseEnter={() => setHoveredStreakTradeId(pos.id)}
+                              onClick={() => setSelectedStreakTradeId(pos.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedStreakTradeId(pos.id);
+                                }
+                              }}
+                              className={`w-2.5 h-2.5 rounded-full flex-shrink-0 transition-transform hover:scale-125 focus:outline-none cursor-pointer ${colorClass} ${ringClass}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    ) : (() => {
+                      const maxAbsPnL = Math.max(...visibleStreakTrades.map(p => Math.abs(Number(p.totalPnL || 0))), 1);
+                      return (
+                        <div className="overflow-x-auto">
+                          <div className="relative flex items-center gap-1 h-12 min-w-full">
+                            <div className="absolute inset-x-0 top-1/2 h-px bg-slate-300 dark:bg-slate-700 pointer-events-none" />
+                            {visibleStreakTrades.map((pos) => {
+                              const absVal = Math.abs(Number(pos.totalPnL || 0));
+                              const heightPct = Math.max(12, Math.round((absVal / maxAbsPnL) * 46));
+                              const isActive = activeStreakTrade?.id === pos.id;
+                              return (
+                                <div
+                                  key={pos.id}
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-label={`${pos.symbol} ${pos._closeDate || ''} ${pos._outcome}`}
+                                  onMouseEnter={() => setHoveredStreakTradeId(pos.id)}
+                                  onClick={() => setSelectedStreakTradeId(pos.id)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setSelectedStreakTradeId(pos.id);
+                                    }
+                                  }}
+                                  className="relative flex-1 min-w-[6px] h-full flex items-center justify-center group focus:outline-none cursor-pointer"
+                                >
+                                  {pos._outcome === 'win' ? (
+                                    <span
+                                      className={`absolute bottom-1/2 w-full max-w-[12px] rounded-t-sm bg-emerald-500/90 group-hover:bg-emerald-400 transition-all ${isActive ? 'ring-1 ring-slate-800 dark:ring-slate-100' : ''}`}
+                                      style={{ height: `${heightPct}%` }}
+                                    />
+                                  ) : pos._outcome === 'loss' ? (
+                                    <span
+                                      className={`absolute top-1/2 w-full max-w-[12px] rounded-b-sm bg-rose-500/90 group-hover:bg-rose-400 transition-all ${isActive ? 'ring-1 ring-slate-800 dark:ring-slate-100' : ''}`}
+                                      style={{ height: `${heightPct}%` }}
+                                    />
+                                  ) : (
+                                    <span
+                                      className={`w-full max-w-[12px] h-[3px] rounded-full bg-slate-400 dark:bg-slate-500 ${isActive ? 'ring-1 ring-slate-800 dark:ring-slate-100' : ''}`}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <span className="text-[11px] text-slate-400 font-semibold italic text-center">No closed trades logged</span>
+                  )}
+                </div>
+
+                {/* Compact Direction & Legend (interactive step/jump controls) */}
+                {visibleStreakTrades.length > 0 && (() => {
+                  const activeIdx = activeStreakTrade
+                    ? visibleStreakTrades.findIndex(p => p.id === activeStreakTrade.id)
+                    : visibleStreakTrades.length - 1;
+                  const canGoOlder = activeIdx > 0;
+                  const canGoLatest = activeIdx >= 0 && activeIdx < visibleStreakTrades.length - 1;
+                  const selectOlder = () => {
+                    if (canGoOlder) setSelectedStreakTradeId(visibleStreakTrades[activeIdx - 1].id);
+                  };
+                  const selectLatest = () => {
+                    if (canGoLatest) setSelectedStreakTradeId(visibleStreakTrades[visibleStreakTrades.length - 1].id);
+                  };
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-1 -mt-0.5 text-[9.5px] text-slate-500 dark:text-slate-400 font-semibold">
+                      <div
+                        role="button"
+                        tabIndex={canGoOlder ? 0 : -1}
+                        aria-disabled={!canGoOlder}
+                        title={canGoOlder ? 'Inspect older trade' : 'Already at oldest visible trade'}
+                        onClick={selectOlder}
+                        onKeyDown={(e) => {
+                          if (canGoOlder && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            selectOlder();
+                          }
+                        }}
+                        className={`select-none transition-colors px-1 py-0.5 rounded ${
+                          canGoOlder
+                            ? 'cursor-pointer hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                            : 'opacity-40 cursor-not-allowed'
+                        }`}
+                      >
+                        ← Older
+                      </div>
+                      <div
+                        role="button"
+                        tabIndex={canGoLatest ? 0 : -1}
+                        aria-disabled={!canGoLatest}
+                        title={canGoLatest ? 'Jump to latest trade' : 'Already at latest trade'}
+                        onClick={selectLatest}
+                        onKeyDown={(e) => {
+                          if (canGoLatest && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            selectLatest();
+                          }
+                        }}
+                        className={`select-none transition-colors px-1 py-0.5 rounded font-bold ${
+                          canGoLatest
+                            ? 'cursor-pointer text-[var(--primary)] dark:text-[var(--primary-light)] hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                            : 'text-slate-700 dark:text-slate-200 opacity-50 cursor-not-allowed'
+                        }`}
+                      >
+                        Latest →
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Compact Active Trade Readout */}
+                {activeStreakTrade && (() => {
+                  const currency = country === 'IN' ? '₹' : '$';
+                  const pnl = Number(activeStreakTrade.totalPnL || 0);
+                  const rMult = Number(activeStreakTrade.rMultiple || 0);
+                  const outcome = activeStreakTrade._outcome;
+                  const badgeClass = outcome === 'win'
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : outcome === 'loss'
+                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
+                  const valueColor = outcome === 'win'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : outcome === 'loss'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-500 dark:text-slate-400';
+                  return (
+                    <div className="bg-slate-50 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-700/60 rounded-lg px-2 py-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className={`px-1.5 py-0.5 rounded font-black leading-none ${badgeClass}`}>
+                          {outcome === 'win' ? 'WIN' : outcome === 'loss' ? 'LOSS' : 'BE'}
+                        </span>
+                        <span className="font-black text-slate-800 dark:text-slate-100 truncate">{activeStreakTrade.symbol}</span>
+                        {activeStreakTrade._closeDate && (
+                          <span className="font-mono text-slate-500 dark:text-slate-400 hidden sm:inline">{activeStreakTrade._closeDate}</span>
+                        )}
+                      </div>
+                      <div className={`flex items-center gap-1.5 font-mono font-black ${valueColor}`}>
+                        <span>{pnl === 0 ? `${currency}0` : `${pnl > 0 ? '+' : '-'}${currency}${Math.abs(pnl).toLocaleString(undefined, { maximumFractionDigits: 0 })}`}</span>
+                        {Number.isFinite(rMult) && rMult !== 0 && (
+                          <span>{rMult > 0 ? '+' : ''}{rMult.toFixed(2)}R</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+                    </div>
+                  </AnalyticsWidgetCard>
+                );
+              }
+
+              if (widgetId === 'benchmark') {
+                return (
+                  <AnalyticsWidgetCard key="benchmark" label="Benchmark Comparison" {...commonCardProps}>
+                    <div className="flex-1 bg-[var(--panel)] p-3 rounded-xl border border-[var(--border)] flex flex-col gap-2.5 shadow-sm">
               <div ref={compareDropdownRef} className="flex justify-between items-center border-b border-[var(--border)] pb-1.5 relative">
                 <h3 className="text-[11px] font-black text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                   <IconActivity className="w-3.5 h-3.5" /> Benchmark Comparison
@@ -3457,14 +4119,15 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
                   })()}
                 </div>
               )}
-            </div>
-          </div>
+                    </div>
+                  </AnalyticsWidgetCard>
+                );
+              }
 
-          {/* Row 2: Stock Leaderboard & AI Insights */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            
-            {/* Top / Worst Performer Leaderboard */}
-            <div className="bg-[var(--panel)] p-5 rounded-xl border border-[var(--border)] shadow-sm flex flex-col gap-4">
+              if (widgetId === 'leaderboard') {
+                return (
+                  <AnalyticsWidgetCard key="leaderboard" label="Stock Leaderboard" {...commonCardProps}>
+                    <div className="flex-1 bg-[var(--panel)] p-5 rounded-xl border border-[var(--border)] shadow-sm flex flex-col gap-4">
               <h3 className="text-xs font-black text-slate-500 dark:text-slate-400 border-b border-[var(--border)] pb-2 flex items-center gap-1.5">
                 <IconTrophy className="w-4 h-4 text-amber-500" /> Stock Leaderboard
               </h3>
@@ -3550,28 +4213,32 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
                   )}
                 </div>
               </div>
-            </div>
+                    </div>
+                  </AnalyticsWidgetCard>
+                );
+              }
 
-            {/* Column 2: AI Insights */}
-            <div className="bg-[var(--panel)] p-5 rounded-xl border border-[var(--border)] flex flex-col gap-3 shadow-sm">
-              {/* Header row: title left, button right */}
-              <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
-                <h3 className="text-xs font-black text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <IconBookOpen className="w-4 h-4" /> AI Insights
-                </h3>
+              if (widgetId === 'ai_insights') {
+                return (
+                  <React.Fragment key="ai_insights">
+                    <AnalyticsWidgetCard label="AI Insights" {...commonCardProps}>
+                      {(() => {
+              const renderAnalyseButton = () => (
                 <div
                   role="button"
-                  onClick={!(aiInsightsLoading || analyticsPositions.length === 0 || isAiBlocked) ? handleFetchAiInsights : undefined}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-extrabold rounded-md transition-all cursor-pointer ${
-                    aiInsightsLoading || analyticsPositions.length === 0 || isAiBlocked
-                      ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-50'
-                      : 'bg-gradient-to-r from-sky-500 to-indigo-500 hover:brightness-110 text-white shadow-md hover:shadow-indigo-500/20'
+                  onClick={!(aiInsightsLoading || aiScopedPositions.length === 0 || isAiBlocked) ? handleFetchAiInsights : undefined}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-extrabold rounded-md transition-all ${
+                    aiInsightsLoading
+                      ? 'bg-indigo-500/20 border border-indigo-400/60 text-indigo-700 dark:text-indigo-200 cursor-wait shadow-sm shadow-indigo-500/20'
+                      : aiScopedPositions.length === 0 || isAiBlocked
+                        ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 cursor-not-allowed opacity-50'
+                        : 'bg-gradient-to-r from-sky-500 to-indigo-500 hover:brightness-110 text-white shadow-md hover:shadow-indigo-500/20 cursor-pointer'
                   }`}
-                  title={isAiBlocked ? "AI requests blocked due to rate limit/errors" : ""}
+                  title={isAiBlocked ? "AI requests blocked due to rate limit/errors" : aiScopedPositions.length === 0 ? "No trades active in this timeframe" : ""}
                 >
                   {aiInsightsLoading ? (
-                    <span className="flex items-center gap-1 animate-pulse">
-                      <svg className="animate-spin h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10" strokeWidth="4" className="opacity-25" /><path fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" className="opacity-75" /></svg>
+                    <span className="flex items-center gap-1.5">
+                      <svg className="animate-spin h-3 w-3 text-indigo-500 dark:text-indigo-300" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10" strokeWidth="4" className="opacity-25" /><path fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" className="opacity-85" /></svg>
                       Analysing…
                     </span>
                   ) : (
@@ -3581,50 +4248,289 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
                     </>
                   )}
                 </div>
-              </div>
+              );
 
-              {/* Content area — fills remaining height */}
-              <div className="flex-1 min-h-[220px]">
-                {aiInsights ? (
-                  <div className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50/50 dark:bg-slate-950/20 border border-[var(--border)] p-4 rounded-xl h-full max-h-[320px] overflow-y-auto themed-scroll shadow-inner">
-                    {aiInsights.split('\n').map((line, i) => {
-                      // H3 / H4 headers
-                      if (/^#{1,4}\s/.test(line)) {
-                        const text = line.replace(/^#{1,4}\s+/, '');
-                        return <p key={i} className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mt-3 mb-1 first:mt-0">{text}</p>;
-                      }
-                      // Horizontal rule
-                      if (/^---+$/.test(line.trim())) {
-                        return <hr key={i} className="border-slate-200 dark:border-slate-800 my-2" />;
-                      }
-                      // Empty line → spacer
-                      if (line.trim() === '') return <div key={i} className="h-1.5" />;
-                      // Bullet points
-                      const isBullet = /^[*-]\s/.test(line);
-                      const content = (isBullet ? line.slice(2) : line)
-                        .split(/\*\*(.+?)\*\*/g)
-                        .map((part, j) => j % 2 === 1
-                          ? <strong key={j} className="font-extrabold text-slate-800 dark:text-slate-100">{part}</strong>
-                          : part.split(/\*(.+?)\*/g).map((p, k) => k % 2 === 1
-                            ? <em key={k} className="italic text-slate-600 dark:text-slate-300">{p}</em>
-                            : p
-                          )
+              const renderAiFilterBar = () => (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex flex-wrap bg-slate-100 dark:bg-slate-950/45 border border-[var(--border)] p-0.5 rounded-lg gap-0.5">
+                      {[
+                        { id: 'week', label: 'This Week' },
+                        { id: 'month', label: 'This Month' },
+                        { id: '3m', label: 'Last 3M' },
+                        { id: 'year', label: 'This Year' },
+                        { id: 'all', label: 'All' },
+                        { id: 'custom', label: 'Custom' }
+                      ].map(preset => {
+                        const active = aiDatePreset === preset.id;
+                        return (
+                          <div
+                            key={preset.id}
+                            role="button"
+                            onClick={() => {
+                              setAiDatePreset(preset.id);
+                              setAiInsights('');
+                            }}
+                            className={`px-2.5 py-1 text-[10px] font-extrabold rounded cursor-pointer transition-all duration-150 ${
+                              active
+                                ? 'bg-white dark:bg-slate-800 text-[var(--primary)] dark:text-[var(--primary-light)] shadow-sm border border-slate-200/50 dark:border-slate-700/20'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {preset.label}
+                          </div>
                         );
-                      return isBullet
-                        ? <div key={i} className="flex gap-1.5 items-start mb-0.5"><span className="mt-1 w-1 h-1 rounded-full bg-indigo-400 shrink-0" /><p className="font-semibold">{content}</p></div>
-                        : <p key={i} className="font-semibold mb-0.5">{content}</p>;
-                    })}
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center text-center h-full min-h-[200px] rounded-xl border border-dashed border-slate-200 dark:border-slate-800/60 bg-slate-50/30 dark:bg-slate-950/10">
-                    <svg className="w-7 h-7 text-slate-300 dark:text-slate-700 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5"><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 21l8.988-8.102a.5.5 0 00-.707-.707L12 15.658V3a1 1 0 00-2 0v12.904z" /></svg>
-                    <span className="text-slate-400 dark:text-slate-600 text-xs font-bold">No analysis yet</span>
-                    <p className="text-[10px] text-slate-400/70 dark:text-slate-600/80 mt-1 font-semibold max-w-[180px] leading-snug">Hit <span className="text-indigo-400 font-black">Analyse Trades</span> above to run a Gemini-powered audit of your setups &amp; risk.</p>
-                  </div>
-                )}
-              </div>
-            </div>
+                      })}
+                    </div>
 
+                    {/* Scope Selector */}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="relative flex items-center bg-slate-100 dark:bg-slate-950/45 border border-[var(--border)] p-0.5 rounded-lg">
+                        <select
+                          aria-label="AI Insights Stock Scope"
+                          value={aiScopeMode}
+                          onChange={(e) => {
+                            setAiScopeMode(e.target.value);
+                            setAiInsights('');
+                            if (e.target.value === 'stock') {
+                              setShowAiStockDropdown(true);
+                            } else {
+                              setShowAiStockDropdown(false);
+                            }
+                          }}
+                          className="filter-bar-select text-slate-700 dark:text-slate-300 font-extrabold text-[11px] cursor-pointer w-[135px] min-w-[135px] truncate"
+                        >
+                          <option value="all" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">All Stocks</option>
+                          <option value="winners" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">Only Winners</option>
+                          <option value="losers" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">Only Losers</option>
+                          <option value="stock" className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200">Specific Stock</option>
+                        </select>
+                        <span className="absolute right-2.5 pointer-events-none text-slate-500 dark:text-slate-400">
+                          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="3" stroke="currentColor" className="w-2.5 h-2.5">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+                          </svg>
+                        </span>
+                      </div>
+
+                      {aiScopeMode === 'stock' && (
+                        <div ref={aiStockDropdownRef} className="relative flex items-center">
+                          <input
+                            type="text"
+                            aria-label="Search Specific Stock"
+                            placeholder="Search symbol..."
+                            value={aiStockSearch}
+                            onFocus={() => setShowAiStockDropdown(true)}
+                            onChange={(e) => {
+                              setAiStockSearch(e.target.value.toUpperCase());
+                              setShowAiStockDropdown(true);
+                              setAiInsights('');
+                            }}
+                            className="bg-[var(--panel)] border border-[var(--border)] focus:border-primary/50 dark:focus:border-sky-500/50 outline-none rounded-lg pl-2.5 pr-7 py-1.5 text-[11px] text-slate-800 dark:text-slate-200 font-semibold transition-all placeholder-slate-400 dark:placeholder-slate-500 shadow-sm w-[150px]"
+                          />
+                          {aiStockSearch && (
+                            <div
+                              role="button"
+                              onClick={() => {
+                                setAiStockSearch('');
+                                setAiInsights('');
+                                setShowAiStockDropdown(true);
+                              }}
+                              className="absolute right-2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-pointer p-0.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center"
+                            >
+                              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="2.5" stroke="currentColor" className="w-3 h-3">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </div>
+                          )}
+                          {showAiStockDropdown && (() => {
+                            const q = aiStockSearch.trim().toUpperCase();
+                            const matchingSyms = q
+                              ? aiAvailableSymbols.filter(s => s.toUpperCase().includes(q))
+                              : aiAvailableSymbols;
+                            return (
+                              <div className="absolute left-0 top-full mt-1.5 w-48 bg-[var(--panel)] border border-[var(--border)] rounded-lg shadow-xl z-40 p-1.5 max-h-48 overflow-y-auto themed-scroll">
+                                {matchingSyms.length > 0 ? (
+                                  matchingSyms.map(sym => (
+                                    <div
+                                      key={sym}
+                                      role="button"
+                                      onClick={() => {
+                                        setAiStockSearch(sym);
+                                        setShowAiStockDropdown(false);
+                                        setAiInsights('');
+                                      }}
+                                      className={`px-2.5 py-1.5 rounded-md cursor-pointer text-[11px] font-bold transition-colors flex items-center justify-between ${
+                                        aiStockSearch.trim().toUpperCase() === sym
+                                          ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                      }`}
+                                    >
+                                      <span>{sym}</span>
+                                    </div>
+                                  ))
+                                ) : (
+                                  <div className="px-2.5 py-2 text-[10px] font-semibold text-slate-400 dark:text-slate-500 text-center">
+                                    No positions observed in this date range
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {aiDatePreset === 'custom' && (
+                    <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-950/45 border border-[var(--border)] p-1 rounded-lg w-fit">
+                      <input
+                        type="date"
+                        aria-label="AI Insights Start Date"
+                        value={aiCustomStartDate}
+                        onChange={(e) => {
+                          setAiCustomStartDate(e.target.value);
+                          setAiInsights('');
+                        }}
+                        className="bg-white dark:bg-slate-900 border border-[var(--border)] text-slate-800 dark:text-slate-200 font-bold text-[10px] px-2 py-1 rounded focus:outline-none focus:border-indigo-500"
+                      />
+                      <span className="text-[9px] font-black text-slate-400 tracking-wider">TO</span>
+                      <input
+                        type="date"
+                        aria-label="AI Insights End Date"
+                        value={aiCustomEndDate}
+                        onChange={(e) => {
+                          setAiCustomEndDate(e.target.value);
+                          setAiInsights('');
+                        }}
+                        className="bg-white dark:bg-slate-900 border border-[var(--border)] text-slate-800 dark:text-slate-200 font-bold text-[10px] px-2 py-1 rounded focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+
+              const renderAiContent = (isExpanded = false) => (
+                <div className={isExpanded ? 'flex-1 min-h-[420px]' : 'flex-1 min-h-[220px]'}>
+                  {aiInsightsLoading ? (
+                    <div className={`flex flex-col items-center justify-center text-center h-full ${isExpanded ? 'min-h-[400px]' : 'min-h-[200px]'} rounded-xl border border-indigo-500/30 bg-indigo-500/5 px-4`}>
+                      <svg className="animate-spin h-7 w-7 text-indigo-500 dark:text-indigo-400 mb-3" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="10" strokeWidth="3.5" className="opacity-25" /><path fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" className="opacity-85" /></svg>
+                      <span className="text-indigo-600 dark:text-indigo-300 text-xs font-extrabold tracking-wide">
+                        Analysing your trades &amp; index context…
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1 font-semibold max-w-[260px] leading-snug">
+                        Evaluating entries, holding duration, stop discipline, and benchmark price action.
+                      </p>
+                    </div>
+                  ) : aiInsights && aiScopedPositions.length > 0 ? (
+                    <div className={`${isExpanded ? 'text-sm max-h-[68vh] p-6' : 'text-xs max-h-[320px] p-4'} text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50/50 dark:bg-slate-950/20 border border-[var(--border)] rounded-xl h-full overflow-y-auto themed-scroll shadow-inner`}>
+                      {aiInsights.split('\n').map((line, i) => {
+                        if (/^#{1,4}\s/.test(line)) {
+                          const text = line.replace(/^#{1,4}\s+/, '');
+                          return <p key={i} className={`${isExpanded ? 'text-[11px] mt-4 mb-1.5' : 'text-[10px] mt-3 mb-1'} font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest first:mt-0`}>{text}</p>;
+                        }
+                        if (/^---+$/.test(line.trim())) {
+                          return <hr key={i} className="border-slate-200 dark:border-slate-800 my-2" />;
+                        }
+                        if (line.trim() === '') return <div key={i} className="h-1.5" />;
+                        const isBullet = /^[*-]\s/.test(line);
+                        const content = (isBullet ? line.slice(2) : line)
+                          .split(/\*\*(.+?)\*\*/g)
+                          .map((part, j) => j % 2 === 1
+                            ? <strong key={j} className="font-extrabold text-slate-800 dark:text-slate-100">{part}</strong>
+                            : part.split(/\*(.+?)\*/g).map((p, k) => k % 2 === 1
+                              ? <em key={k} className="italic text-slate-600 dark:text-slate-300">{p}</em>
+                              : p
+                            )
+                          );
+                        return isBullet
+                          ? <div key={i} className="flex gap-1.5 items-start mb-1"><span className="mt-1.5 w-1 h-1 rounded-full bg-indigo-400 shrink-0" /><p className="font-semibold">{content}</p></div>
+                          : <p key={i} className="font-semibold mb-1">{content}</p>;
+                      })}
+                    </div>
+                  ) : (
+                    <div className={`flex flex-col items-center justify-center text-center h-full ${isExpanded ? 'min-h-[300px]' : 'min-h-[200px]'} rounded-xl border border-dashed border-slate-200 dark:border-slate-800/60 bg-slate-50/30 dark:bg-slate-950/10 px-4`}>
+                      <svg className="w-7 h-7 text-slate-300 dark:text-slate-700 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5"><path strokeLinecap="round" strokeLinejoin="round" d="M9.813 15.904L9 21l8.988-8.102a.5.5 0 00-.707-.707L12 15.658V3a1 1 0 00-2 0v12.904z" /></svg>
+                      <span className="text-slate-400 dark:text-slate-600 text-xs font-bold">
+                        {aiScopeMode === 'stock' && !aiStockSearch.trim()
+                          ? 'Enter a stock symbol above'
+                          : aiScopedPositions.length === 0
+                            ? (aiScopeMode === 'stock'
+                                ? `No positions observed for "${aiStockSearch.trim()}" in the selected date range`
+                                : 'No positions observed in the selected date range')
+                            : 'No analysis yet'}
+                      </span>
+                      <p className="text-[10px] text-slate-400/70 dark:text-slate-600/80 mt-1 font-semibold max-w-[230px] leading-snug">
+                        {aiScopeMode === 'stock' && !aiStockSearch.trim()
+                          ? 'Type a symbol (e.g., AAPL) to run an in-depth trade review.'
+                          : aiScopedPositions.length === 0
+                            ? 'Try changing the scope or widening the date range (e.g., Last 3M or All).'
+                            : <>Hit <span className="text-indigo-400 font-black">Analyse Trades</span> above for patterns, holding review, or a single-stock deep dive.</>}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+
+              return (
+                <>
+                  <div className={`flex-1 bg-[var(--panel)] p-5 rounded-xl border border-[var(--border)] flex flex-col gap-3 shadow-sm ${aiInsightsLoading ? 'ai-radium-glow' : ''}`}>
+                    {/* Header row: title + scope badge left, expand + analyse right */}
+                    <div className="flex items-center justify-between border-b border-[var(--border)] pb-2 gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs font-black text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <IconBookOpen className="w-4 h-4" /> AI Insights
+                        </h3>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/60">
+                          {aiPeriodSummary.totalTrades} {aiPeriodSummary.totalTrades === 1 ? 'trade' : 'trades'} · {aiPeriodSummary.closedCount} closed · {aiPeriodSummary.openCount} open
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <div
+                          role="button"
+                          aria-label="Expand AI Insights"
+                          title="Expand AI Insights"
+                          onClick={() => setShowAiInsightsModal(true)}
+                          className="p-1.5 rounded-md border border-[var(--border)] bg-slate-100/80 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer transition-all"
+                        >
+                          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="2.2" stroke="currentColor" className="w-3.5 h-3.5">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
+                          </svg>
+                        </div>
+                        {renderAnalyseButton()}
+                      </div>
+                    </div>
+
+                    {renderAiFilterBar()}
+                    {renderAiContent(false)}
+                  </div>
+
+                  {showAiInsightsModal && (
+                    <Modal
+                      isOpen={showAiInsightsModal}
+                      onClose={() => setShowAiInsightsModal(false)}
+                      title="AI Insights"
+                      subtitle={`${aiDateRange.label} · ${aiPeriodSummary.totalTrades} ${aiPeriodSummary.totalTrades === 1 ? 'trade' : 'trades'} (${aiPeriodSummary.closedCount} closed, ${aiPeriodSummary.openCount} open)`}
+                      className={`!w-[min(92vw,1100px)] !max-w-[1100px] ${aiInsightsLoading ? 'ai-radium-glow' : ''}`}
+                    >
+                      <div className="flex flex-col gap-3 pt-1">
+                        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[var(--border)] pb-3">
+                          {renderAiFilterBar()}
+                          {renderAnalyseButton()}
+                        </div>
+                        {renderAiContent(true)}
+                      </div>
+                    </Modal>
+                  )}
+                </>
+              );
+                      })()}
+                    </AnalyticsWidgetCard>
+                  </React.Fragment>
+                );
+              }
+
+              return null;
+            })}
           </div>
         </div>
       )}

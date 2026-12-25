@@ -113,8 +113,8 @@ export default function AutomationModal({
     });
   };
 
-  const handleRunTask = async (task) => {
-    if (runningStates[task.id]?.isRunning) return;
+  const handleRunTask = async (task, overrideWeekKey = null) => {
+    if (runningStates[task.id]?.isRunning) return null;
 
     setAutomationState(task.id, {
       isRunning: true,
@@ -135,7 +135,7 @@ export default function AutomationModal({
       const result = await task.execute(
         {
           country,
-          weekKey,
+          weekKey: overrideWeekKey || weekKey,
           data,
           setData,
           setWeekKey,
@@ -165,6 +165,7 @@ export default function AutomationModal({
         `🎉 ${task.name} completed! ${result.passingCount || 0} setups copied to "${result.targetWatchlistName}".`,
         "success"
       );
+      return result;
     } catch (err) {
       console.error(`Automation ${task.id} failed:`, err);
       setAutomationState(task.id, {
@@ -176,6 +177,7 @@ export default function AutomationModal({
         error: err.message,
       });
       showToast(`Automation failed: ${err.message}`, "error");
+      return null;
     }
   };
 
@@ -184,8 +186,12 @@ export default function AutomationModal({
   const handleRunAllSequential = async () => {
     if (isAnyRunning) return;
     showToast(`Starting sequential execution of all ${automations.length} automations...`, "info");
+    let effectiveWeekKey = weekKey;
     for (const task of automations) {
-      await handleRunTask(task);
+      const res = await handleRunTask(task, effectiveWeekKey);
+      if (res?.targetWeek) {
+        effectiveWeekKey = res.targetWeek;
+      }
     }
     showToast("🎉 All automations completed sequentially!", "success");
   };
@@ -644,7 +650,12 @@ export default function AutomationModal({
                         </span>
                         <button
                           type="button"
-                          onClick={onClose}
+                          onClick={() => {
+                            if (runState.result?.targetWatchlistId && setSelectedWatchlistId) {
+                              setSelectedWatchlistId(runState.result.targetWatchlistId);
+                            }
+                            onClose();
+                          }}
                           className="text-[11px] underline font-bold text-emerald-600 dark:text-emerald-400 hover:opacity-80 cursor-pointer"
                         >
                           View in Watchlist &raquo;

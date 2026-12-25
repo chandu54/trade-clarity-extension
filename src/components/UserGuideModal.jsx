@@ -62,7 +62,7 @@ export default function UserGuideModal({
       isOpen={isOpen}
       onClose={onClose}
       title="User Manual"
-      subtitle="v3.5.0 · Mastering your swing trading process with TradeClarity.market"
+      subtitle="v3.5.2 · Mastering your swing trading process with TradeClarity.market"
       className="modal-user-guide"
     >
       <div className="modal-body user-guide-body user-guide-layout">

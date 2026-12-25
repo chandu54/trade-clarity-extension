@@ -27,6 +27,7 @@ export const ipoRadarAutomation = {
       weekKey,
       data,
       setData,
+      setWeekKey,
       setSelectedWatchlistId,
       criteria,
     } = context;
@@ -131,78 +132,102 @@ export const ipoRadarAutomation = {
       updatedWatchlists = [...updatedWatchlists, targetWl];
     }
 
-    const activeWeeks = currentDb?.weeks || data.weeks || {};
-    const countryWeeks = activeWeeks[country] || {};
-    const currentWeekData = countryWeeks[targetWeek] || { stocks: {} };
-    const weekStocks = { ...(currentWeekData.stocks || {}) };
+    const mergeIpoStocksIntoPool = (existingStocks = {}, wlId) => {
+      const nextStocks = { ...existingStocks };
+      filteredIpos.forEach((item) => {
+        const symUpper = item.symbol.toUpperCase();
+        const existing = nextStocks[symUpper];
 
-    filteredIpos.forEach((item) => {
-      const symUpper = item.symbol.toUpperCase();
-      const existing = weekStocks[symUpper];
+        const tagsToAdd = [item.defaultTag || "Young IPO"];
+        if (item.isIpoBase) tagsToAdd.push("IPO Base");
+        if (item.vcpTight) tagsToAdd.push("VCP Tight");
 
-      const tagsToAdd = [item.defaultTag || "Young IPO"];
-      if (item.isIpoBase) tagsToAdd.push("IPO Base");
-      if (item.vcpTight) tagsToAdd.push("VCP Tight");
+        const mergedTags = Array.from(new Set([...(existing?.tags || []), ...tagsToAdd]));
+        const mergedWatchlists = Array.from(new Set([...(existing?.watchlists || []), wlId]));
 
-      const mergedTags = Array.from(new Set([...(existing?.tags || []), ...tagsToAdd]));
-      const mergedWatchlists = Array.from(new Set([...(existing?.watchlists || []), targetWl.id]));
+        const baseParams = existing?.params || {};
+        const updatedParams = {
+          ...baseParams,
+          ...(item.priceVal ? { close: item.priceVal } : {}),
+          ...(item.dailyChangeNum !== undefined ? { changePercent: item.dailyChangeNum } : {}),
+          ...(item.adrNum !== undefined ? { adrPercent: item.adrNum } : {}),
+          ...(item.liquidity ? { liquidity: item.liquidity } : {}),
+          ...(item.listingDateStr ? { listingDate: item.listingDateStr } : {}),
+          ...(item.movingAverages ? { movingAverages: item.movingAverages } : {}),
+        };
 
-      const baseParams = existing?.params || {};
-      const updatedParams = {
-        ...baseParams,
-        ...(item.priceVal ? { close: item.priceVal } : {}),
-        ...(item.dailyChangeNum !== undefined ? { changePercent: item.dailyChangeNum } : {}),
-        ...(item.adrNum !== undefined ? { adrPercent: item.adrNum } : {}),
-        ...(item.liquidity ? { liquidity: item.liquidity } : {}),
-        ...(item.listingDateStr ? { listingDate: item.listingDateStr } : {}),
-        ...(item.movingAverages ? { movingAverages: item.movingAverages } : {}),
-      };
+        nextStocks[symUpper] = {
+          symbol: symUpper,
+          name: item.name || existing?.name || "",
+          sector: item.sector || existing?.sector || (item.isSme ? "SME" : ""),
+          macroTheme: existing?.macroTheme || "",
+          thematicVectors: existing?.thematicVectors || [],
+          businessScope: existing?.businessScope || [],
+          dependentIndustries: existing?.dependentIndustries || [],
+          tradable: existing?.tradable || false,
+          notes: existing?.notes || `Listing Date: ${item.listingDateStr || ""} (${item.daysAgo || 0}d ago)${item.ipoBaseResult?.pattern ? ` | ${item.ipoBaseResult.pattern}` : ""}`,
+          tags: mergedTags,
+          watchlists: mergedWatchlists,
+          params: updatedParams,
+        };
+      });
+      return nextStocks;
+    };
 
-      weekStocks[symUpper] = {
-        symbol: symUpper,
-        name: item.name || existing?.name || "",
-        sector: item.sector || existing?.sector || (item.isSme ? "SME" : ""),
-        macroTheme: existing?.macroTheme || "",
-        thematicVectors: existing?.thematicVectors || [],
-        businessScope: existing?.businessScope || [],
-        dependentIndustries: existing?.dependentIndustries || [],
-        tradable: existing?.tradable || false,
-        notes: existing?.notes || `Listing Date: ${item.listingDateStr || ""} (${item.daysAgo || 0}d ago)${item.ipoBaseResult?.pattern ? ` | ${item.ipoBaseResult.pattern}` : ""}`,
-        tags: mergedTags,
-        watchlists: mergedWatchlists,
-        params: updatedParams,
+    const nowTime = Date.now();
+
+    // Save to React State (merging against latest prev state so concurrent/prior automations aren't clobbered)
+    setData((prev) => {
+      const prevWatchlists = Array.isArray(prev?.watchlists) ? prev.watchlists : updatedWatchlists;
+      const hasTargetWl = prevWatchlists.some((w) => w.id === targetWl.id);
+      const nextWatchlists = hasTargetWl ? prevWatchlists : [...prevWatchlists, targetWl];
+      const prevWeek = prev?.weeks?.[country]?.[targetWeek] || { stocks: {} };
+      const mergedStocks = mergeIpoStocksIntoPool(prevWeek.stocks || {}, targetWl.id);
+
+      return {
+        ...prev,
+        watchlists: nextWatchlists,
+        _lastModified: nowTime,
+        weeks: {
+          ...(prev?.weeks || {}),
+          [country]: {
+            ...(prev?.weeks?.[country] || {}),
+            [targetWeek]: {
+              ...prevWeek,
+              stocks: mergedStocks,
+            },
+          },
+        },
       };
     });
 
-    // Save to React State & Storage
-    setData((prev) => ({
-      ...prev,
-      watchlists: updatedWatchlists,
-      weeks: {
-        ...(prev.weeks || {}),
-        [country]: {
-          ...(prev.weeks?.[country] || {}),
-          [targetWeek]: {
-            ...currentWeekData,
-            stocks: weekStocks,
-          },
-        },
-      },
-    }));
-
+    // Await chrome.storage.local persistence before resolving so UI sync/reload never misses it
     if (typeof chrome !== "undefined" && chrome.storage?.local) {
-      chrome.storage.local.get(["trading_app_data"], (res) => {
-        const db = res?.trading_app_data;
-        if (db) {
-          db.watchlists = updatedWatchlists;
-          if (!db.weeks) db.weeks = {};
-          if (!db.weeks[country]) db.weeks[country] = {};
-          if (!db.weeks[country][targetWeek]) db.weeks[country][targetWeek] = {};
-          db.weeks[country][targetWeek].stocks = weekStocks;
-          db._lastModified = Date.now();
-          chrome.storage.local.set({ trading_app_data: db });
-        }
+      await new Promise((resolve) => {
+        chrome.storage.local.get(["trading_app_data"], (res) => {
+          const db = res?.trading_app_data;
+          if (db) {
+            const dbWatchlists = Array.isArray(db.watchlists) ? db.watchlists : updatedWatchlists;
+            const hasTargetWl = dbWatchlists.some((w) => w.id === targetWl.id);
+            db.watchlists = hasTargetWl ? dbWatchlists : [...dbWatchlists, targetWl];
+            if (!db.weeks) db.weeks = {};
+            if (!db.weeks[country]) db.weeks[country] = {};
+            if (!db.weeks[country][targetWeek]) db.weeks[country][targetWeek] = { stocks: {} };
+            db.weeks[country][targetWeek].stocks = mergeIpoStocksIntoPool(
+              db.weeks[country][targetWeek].stocks || {},
+              targetWl.id
+            );
+            db._lastModified = nowTime;
+            chrome.storage.local.set({ trading_app_data: db }, () => resolve());
+          } else {
+            resolve();
+          }
+        });
       });
+    }
+
+    if (setWeekKey && weekKey !== targetWeek) {
+      setWeekKey(targetWeek);
     }
 
     if (setSelectedWatchlistId) {
@@ -215,6 +240,7 @@ export const ipoRadarAutomation = {
       success: true,
       totalScanned: directory.length,
       passingCount: filteredIpos.length,
+      targetWatchlistId: targetWl.id,
       targetWatchlistName: targetWl.name,
       targetWeek,
     };
