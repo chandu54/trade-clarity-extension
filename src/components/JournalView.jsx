@@ -10,6 +10,7 @@ import { getAiDateRange, filterPositionsForAiRange, computeAiPeriodSummary, comp
 import BenchmarkComparisonChart from './BenchmarkComparisonChart';
 import EditStockModal from './EditStockModal';
 import ImportTradesModal from './ImportTradesModal';
+import JournalPdfReportModal from './JournalPdfReportModal';
 import AnalyticsWidgetCard from './AnalyticsWidgetCard';
 import { getLatestWeekKey, getWeekRangeLabel } from '../utils/weekHelpers';
 
@@ -294,6 +295,7 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
   // Overlay state
   const [showModal, setShowModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showPdfReportModal, setShowPdfReportModal] = useState(false);
   const [editingTradeId, setEditingTradeId] = useState(null);
   const [expandedTradeId, setExpandedTradeId] = useState(null);
 
@@ -2850,6 +2852,26 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
             <kbd className="px-1 py-0.2 text-[8px] text-slate-400 dark:text-slate-500 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/50 rounded select-none font-mono font-black ml-1">
               Alt+R
             </kbd>
+          </div>
+
+          {/* Export Journal PDF Report */}
+          <div
+            role="button"
+            tabIndex={0}
+            title="Preview & download Journal PDF Report"
+            onClick={() => setShowPdfReportModal(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setShowPdfReportModal(true);
+              }
+            }}
+            className="flex items-center gap-1.5 cursor-pointer border border-blue-200 dark:border-blue-800/60 bg-blue-50/80 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900 px-3 py-1.5 rounded-md text-xs font-extrabold text-blue-600 dark:text-blue-400 shadow-sm transition-all select-none"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />
+            </svg>
+            <span>Export PDF</span>
           </div>
 
           {/* Import Trades Custom Button (India IN Region Only) */}
@@ -5592,6 +5614,24 @@ export default function JournalView({ country, data, setData, quickLogSymbol = n
           sortedStocks={journalStocks}
           onSelectStock={setSelectedStockForEdit}
           watchlistName="Journal Stocks"
+        />
+      )}
+
+      {showPdfReportModal && (
+        <JournalPdfReportModal
+          isOpen={showPdfReportModal}
+          onClose={() => setShowPdfReportModal(false)}
+          country={country}
+          allPositions={calculatedPositions}
+          filteredPositions={dateFilteredPositions}
+          accountCapital={accountCapital}
+          benchmarkPriceDataMap={benchmarkPriceDataMap}
+          benchmarkIndexReturnMap={benchmarkIndexReturnMap}
+          selectedTickers={selectedTickers}
+          benchmarkLabels={BENCHMARK_LABELS}
+          tickerColors={TICKER_COLORS}
+          activeAnalyticsStartDate={activeAnalyticsStartDate}
+          aiInsights={aiInsights}
         />
       )}
 

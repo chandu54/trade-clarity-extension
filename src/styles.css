@@ -25706,3 +25706,94 @@ html.dark .ai-search-highlight,
   box-shadow: 0 0 28px rgba(168, 85, 247, 0.35), 0 0 50px rgba(6, 182, 212, 0.2) !important;
   animation: radium-pulse-aura 2s infinite ease-in-out, radium-gradient-slide 2s infinite linear !important;
 }
+
+/* ========================================================
+   JOURNAL PDF REPORT MODAL (Light & Dark Print Support)
+   ======================================================== */
+.jpdf-dark .jpdf-page {
+  background: #0b1120;
+  color: #f8fafc;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.7);
+}
+.jpdf-dark .jpdf-surface { background: #111827; border: 1px solid #1f2937; }
+.jpdf-dark .jpdf-surface-subtle { background: #0f172a; border: 1px solid #1e293b; }
+.jpdf-dark .jpdf-ink { color: #f8fafc; }
+.jpdf-dark .jpdf-muted { color: #94a3b8; }
+.jpdf-dark .jpdf-subtle { color: #64748b; }
+.jpdf-dark .jpdf-hairline { border-color: #1f2937; }
+.jpdf-dark .jpdf-svg-grid { stroke: #1e293b; }
+.jpdf-dark .jpdf-svg-text { fill: #64748b; }
+.jpdf-dark .jpdf-svg-ink { fill: #f8fafc; }
+.jpdf-dark .jpdf-timeline-rail { background: #1e293b; }
+.jpdf-dark .jpdf-bar-track { background: #1e293b; }
+
+.jpdf-light .jpdf-page {
+  background: #ffffff;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 18px 40px -14px rgba(15, 23, 42, 0.16);
+}
+.jpdf-light .jpdf-surface { background: #f8fafc; border: 1px solid #e2e8f0; }
+.jpdf-light .jpdf-surface-subtle { background: #ffffff; border: 1px solid #e2e8f0; }
+.jpdf-light .jpdf-ink { color: #0f172a; }
+.jpdf-light .jpdf-muted { color: #475569; }
+.jpdf-light .jpdf-subtle { color: #94a3b8; }
+.jpdf-light .jpdf-hairline { border-color: #e2e8f0; }
+.jpdf-light .jpdf-svg-grid { stroke: #e2e8f0; }
+.jpdf-light .jpdf-svg-text { fill: #64748b; }
+.jpdf-light .jpdf-svg-ink { fill: #0f172a; }
+.jpdf-light .jpdf-timeline-rail { background: #cbd5e1; }
+.jpdf-light .jpdf-bar-track { background: #e2e8f0; }
+
+@media print {
+  body.journal-pdf-open > *:not(#journal-pdf-overlay) {
+    display: none !important;
+  }
+  body.journal-pdf-open {
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body.journal-pdf-open * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  #journal-pdf-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  #journal-pdf-overlay .jpdf-no-print {
+    display: none !important;
+  }
+  #journal-pdf-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+    height: auto !important;
+  }
+  #journal-pdf-report {
+    max-width: none !important;
+    margin: 0 !important;
+  }
+  #journal-pdf-report > .jpdf-page {
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    page-break-after: always;
+    break-after: page;
+    margin: 0 !important;
+  }
+  #journal-pdf-report > .jpdf-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  .jpdf-trade-card {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+}
