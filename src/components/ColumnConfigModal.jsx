@@ -23,10 +23,11 @@ export default function ColumnConfigModal({ data, setData, onClose, isOpen, sele
       setData(newData);
     } else {
       const wList = { ...activeWatchlist };
-      if (wList.visibleParams.includes(key)) {
-        wList.visibleParams = wList.visibleParams.filter(k => k !== key);
+      const currentVisible = Array.isArray(wList.visibleParams) ? wList.visibleParams : [];
+      if (currentVisible.includes(key)) {
+        wList.visibleParams = currentVisible.filter(k => k !== key);
       } else {
-        wList.visibleParams = [...wList.visibleParams, key];
+        wList.visibleParams = [...currentVisible, key];
       }
       const newData = { ...data, watchlists: watchlists.map(w => w.id === editingId ? wList : w) };
       setData(newData);
@@ -35,7 +36,7 @@ export default function ColumnConfigModal({ data, setData, onClose, isOpen, sele
 
   function getValue(key) {
     if (isGlobal || key === "__livePrice__" || key === "__notes__" || key === "__businessScope__" || key === "__dependentIndustries__" || key === "__macroTheme__") return visibility[key] ?? true;
-    return activeWatchlist?.visibleParams.includes(key) ?? false;
+    return activeWatchlist?.visibleParams?.includes(key) ?? false;
   }
 
   return (

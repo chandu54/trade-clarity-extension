@@ -169,19 +169,33 @@ export function scrubParamDefinitions(currentData) {
     }
   });
 
-  // D. Ensure new system params like 'vcp_tightness' are included in existing watchlists' visibleParams and visibleFilters
+  // D. Ensure existing watchlists have visibleParams/visibleFilters arrays (repairs Zerodha-created watchlists)
+  //    and include new system params like 'vcp_tightness'.
   let newWatchlists = currentData.watchlists;
   if (Array.isArray(newWatchlists)) {
-    newWatchlists = newWatchlists.map(w => {
-      let wChanged = false;
-      let visibleParams = w.visibleParams ? [...w.visibleParams] : null;
-      let visibleFilters = w.visibleFilters ? [...w.visibleFilters] : null;
+    const allParamKeys = Object.keys(newParams);
+    const defaultFilterKeys = allParamKeys.filter(k => newParams[k]?.filterable);
 
-      if (visibleParams && !visibleParams.includes("vcp_tightness")) {
+    newWatchlists = newWatchlists.map(w => {
+      if (!w || typeof w !== 'object') return w;
+      let wChanged = false;
+      let visibleParams = Array.isArray(w.visibleParams) ? [...w.visibleParams] : null;
+      let visibleFilters = Array.isArray(w.visibleFilters) ? [...w.visibleFilters] : null;
+
+      if (visibleParams === null) {
+        visibleParams = [...allParamKeys];
+        wChanged = true;
+      }
+      if (visibleFilters === null) {
+        visibleFilters = [...defaultFilterKeys];
+        wChanged = true;
+      }
+
+      if (!visibleParams.includes("vcp_tightness")) {
         visibleParams.push("vcp_tightness");
         wChanged = true;
       }
-      if (visibleFilters && !visibleFilters.includes("vcp_tightness")) {
+      if (!visibleFilters.includes("vcp_tightness")) {
         visibleFilters.push("vcp_tightness");
         wChanged = true;
       }
@@ -190,8 +204,8 @@ export function scrubParamDefinitions(currentData) {
         changed = true;
         return {
           ...w,
-          ...(visibleParams ? { visibleParams } : {}),
-          ...(visibleFilters ? { visibleFilters } : {}),
+          visibleParams,
+          visibleFilters,
         };
       }
       return w;

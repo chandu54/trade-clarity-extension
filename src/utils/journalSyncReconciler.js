@@ -50,13 +50,16 @@ export function computeJournalEntryStats(journal) {
 }
 
 /**
- * Extracts an active protective Stop Loss from Kite GTT orders for a long equity/F&O symbol.
+ * Extracts an active protective Stop Loss from Kite GTT orders for a long equity/F&O symbol,
+ * preferring exact openQty matches, weighted-averaging split partial GTTs, and flagging qty mismatches.
  * - Two-leg (OCO) SELL GTT: lower trigger value is treated as SL; higher is target.
  * - Single-leg SELL GTT: only treated as SL when below referencePrice (LTP / entry) so targets above LTP are ignored.
  */
-export function extractStopLossFromGtts(gtts = [], symbol, referencePrice = 0) {
+export function matchStopLossFromGtts(gtts = [], symbol, referencePrice = 0, openQty = 0) {
   const targetSym = cleanJournalSymbol(symbol);
-  if (!targetSym || !Array.isArray(gtts) || gtts.length === 0) return null;
+  if (!targetSym || !Array.isArray(gtts) || gtts.length === 0) {
+    return { price: null, gttQty: 0, warning: null };
+  }
 
   const activeSellGtts = gtts.filter((g) => {
     if (!g || String(g.status || '').toLowerCase() !== 'active') return false;
@@ -73,21 +76,85 @@ export function extractStopLossFromGtts(gtts = [], symbol, referencePrice = 0) {
       .filter((n) => Number.isFinite(n) && n > 0);
     if (triggers.length === 0) continue;
 
+    const orders = Array.isArray(g.orders) ? g.orders : [];
+    const sellOrders = orders.filter((o) => String(o.transaction_type || '').toUpperCase() === 'SELL');
     const gType = String(g.type || '').toLowerCase();
+
+    let slTrigger = null;
     if (gType === 'two-leg' && triggers.length >= 2) {
-      candidates.push(Math.min(...triggers));
+      slTrigger = Math.min(...triggers);
     } else if (triggers.length >= 1) {
       const triggerVal = triggers[0];
       const ltpOrRef = Number(g.condition?.last_price || referencePrice || 0);
       if (ltpOrRef <= 0 || triggerVal < ltpOrRef) {
-        candidates.push(triggerVal);
+        slTrigger = triggerVal;
       }
     }
+
+    if (slTrigger === null) continue;
+
+    // For two-leg OCO, orders[0] is the lower (SL) leg; fall back to first SELL order with quantity
+    const slOrder = sellOrders[0] || orders[0] || {};
+    const qty = Number(slOrder.quantity || 0);
+    candidates.push({
+      price: slTrigger,
+      qty: Number.isFinite(qty) && qty > 0 ? qty : 0,
+    });
   }
 
-  if (candidates.length === 0) return null;
-  // Use the tightest protective stop loss (highest trigger below market)
-  return Math.max(...candidates);
+  if (candidates.length === 0) {
+    return { price: null, gttQty: 0, warning: null };
+  }
+
+  const targetQty = Number(openQty || 0);
+  const qtyKnown = candidates.filter((c) => c.qty > 0);
+
+  if (targetQty > 0 && qtyKnown.length > 0) {
+    // 1. Exact quantity match wins cleanly (e.g. half sold, GTT resized to remaining 50)
+    const exactMatches = qtyKnown.filter((c) => c.qty === targetQty);
+    if (exactMatches.length > 0) {
+      return {
+        price: Math.max(...exactMatches.map((c) => c.price)),
+        gttQty: targetQty,
+        warning: null,
+      };
+    }
+
+    // 2. Multiple partial GTTs (e.g. 25 @ 490 + 25 @ 480 for 50 open) -> qty-weighted average
+    const partialMatches = qtyKnown.filter((c) => c.qty < targetQty);
+    if (partialMatches.length > 0) {
+      const totalPartialQty = partialMatches.reduce((s, c) => s + c.qty, 0);
+      const weightedSum = partialMatches.reduce((s, c) => s + c.price * c.qty, 0);
+      const weightedPrice = Number((weightedSum / totalPartialQty).toFixed(2));
+      const warning = totalPartialQty !== targetQty
+        ? `${targetSym}: GTT qty ${totalPartialQty} != open qty ${targetQty}`
+        : null;
+      return {
+        price: weightedPrice,
+        gttQty: totalPartialQty,
+        warning,
+      };
+    }
+
+    // 3. Oversized/stale GTT (e.g. forgot to resize GTT 100 -> 50): apply SL but warn
+    const best = qtyKnown.reduce((a, b) => (b.price > a.price ? b : a));
+    return {
+      price: best.price,
+      gttQty: best.qty,
+      warning: `${targetSym}: GTT qty ${best.qty} != open qty ${targetQty}`,
+    };
+  }
+
+  // Backward-compatible fallback when openQty <= 0 or GTT orders omit quantity
+  return {
+    price: Math.max(...candidates.map((c) => c.price)),
+    gttQty: 0,
+    warning: null,
+  };
+}
+
+export function extractStopLossFromGtts(gtts = [], symbol, referencePrice = 0, openQty = 0) {
+  return matchStopLossFromGtts(gtts, symbol, referencePrice, openQty).price;
 }
 
 /**
@@ -462,11 +529,14 @@ export function buildKiteSyncPlan({
   });
 
   // 4. Apply Active GTT Stop Losses to both newly created Open positions and existing Open positions
+  const gttWarnings = [];
+
   for (const pos of newPositions) {
     if (pos.isClosed) continue;
     const sym = cleanJournalSymbol(pos.symbol);
     const refPrice = ltpBySymbol.get(sym) || pos.avgEntryPrice || 0;
-    const gttSl = extractStopLossFromGtts(gtts, sym, refPrice);
+    const { price: gttSl, warning } = matchStopLossFromGtts(gtts, sym, refPrice, pos.openQty || 0);
+    if (warning) gttWarnings.push(warning);
     if (gttSl !== null) {
       pos.initialStopLoss = gttSl;
       pos.currentStopLoss = gttSl;
@@ -482,7 +552,9 @@ export function buildKiteSyncPlan({
     const sym = cleanJournalSymbol(j.symbol);
     const buys = (j.transactions || []).filter((t) => t.type === 'Buy');
     const refPrice = ltpBySymbol.get(sym) || (buys[0]?.price || 0);
-    const gttSl = extractStopLossFromGtts(gtts, sym, refPrice);
+    const effectiveOpenQty = pendingUpdate ? pendingUpdate.openQty : getJournalOpenQty(j);
+    const { price: gttSl, warning } = matchStopLossFromGtts(gtts, sym, refPrice, effectiveOpenQty);
+    if (warning) gttWarnings.push(warning);
     if (gttSl === null) continue;
 
     const hasInitial = j.initialStopLoss !== null && j.initialStopLoss !== undefined && Number(j.initialStopLoss) > 0;
@@ -505,6 +577,7 @@ export function buildKiteSyncPlan({
     slUpdates,
     skippedDuplicates,
     skippedOrphanExits,
+    gttWarnings,
     stats: {
       createdOpen: newPositions.filter((p) => !p.isClosed).length,
       createdClosed: newPositions.filter((p) => p.isClosed).length,
@@ -514,6 +587,7 @@ export function buildKiteSyncPlan({
       skippedOrphanExits: skippedOrphanExits.length,
       filteredEtfs,
       skippedZeroQty,
+      gttWarningsCount: gttWarnings.length,
     },
   };
 }

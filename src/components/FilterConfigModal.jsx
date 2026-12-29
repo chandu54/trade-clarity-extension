@@ -15,10 +15,11 @@ export default function FilterConfigModal({ data, setData, onClose, isOpen, sele
       setData(newData);
     } else {
       const wList = { ...activeWatchlist };
-      if (wList.visibleFilters.includes(key)) {
-        wList.visibleFilters = wList.visibleFilters.filter(k => k !== key);
+      const currentVisible = Array.isArray(wList.visibleFilters) ? wList.visibleFilters : [];
+      if (currentVisible.includes(key)) {
+        wList.visibleFilters = currentVisible.filter(k => k !== key);
       } else {
-        wList.visibleFilters = [...wList.visibleFilters, key];
+        wList.visibleFilters = [...currentVisible, key];
       }
       const newData = { ...data, watchlists: watchlists.map(w => w.id === editingId ? wList : w) };
       setData(newData);
@@ -27,7 +28,7 @@ export default function FilterConfigModal({ data, setData, onClose, isOpen, sele
 
   function getValue(key) {
     if (isGlobal) return !!data.paramDefinitions[key].filterable;
-    return activeWatchlist?.visibleFilters.includes(key) ?? false;
+    return activeWatchlist?.visibleFilters?.includes(key) ?? false;
   }
 
   function toggleTradableFilterable() {

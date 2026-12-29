@@ -236,4 +236,86 @@ describe('journalSyncReconciler', () => {
     expect(res.stats.skippedOrphanExits).toBe(1);
     expect(res.journals).toHaveLength(0);
   });
+
+  it('matches GTT stop loss by remaining openQty after partial manual sell and flags qty mismatches', () => {
+    const existing = [
+      {
+        id: 'j-half',
+        symbol: 'MARINE',
+        isClosed: false,
+        initialStopLoss: 430,
+        currentStopLoss: 430,
+        transactions: [{ id: 'tx-1', type: 'Buy', qty: 100, price: 469.35, date: '2026-12-05' }],
+      },
+    ];
+
+    // User manually sells 50 shares and resizes GTT to 50 @ 450 (while an older 100-qty GTT @ 440 might still exist)
+    const halfSold = reconcileKiteSync({
+      existingJournals: existing,
+      trades: [
+        { trade_id: 'S-HALF', tradingsymbol: 'MARINE', transaction_type: 'SELL', quantity: 50, average_price: 480.0, fill_timestamp: '2026-12-29 10:00:00' },
+      ],
+      gtts: [
+        {
+          status: 'active',
+          type: 'single',
+          condition: { tradingsymbol: 'MARINE', last_price: 482.0, trigger_values: [440.0] },
+          orders: [{ transaction_type: 'SELL', quantity: 100 }],
+        },
+        {
+          status: 'active',
+          type: 'single',
+          condition: { tradingsymbol: 'MARINE', last_price: 482.0, trigger_values: [450.0] },
+          orders: [{ transaction_type: 'SELL', quantity: 50 }],
+        },
+      ],
+      syncDate: '2026-12-29',
+    });
+
+    const marine = halfSold.journals.find((j) => j.symbol === 'MARINE');
+    expect(getJournalOpenQty(marine)).toBe(50);
+    expect(marine.isClosed).toBe(false);
+    expect(marine.initialStopLoss).toBe(430);
+    expect(marine.currentStopLoss).toBe(450); // exact 50-qty GTT selected
+    expect(halfSold.stats.gttWarningsCount).toBe(0);
+
+    // Split partial GTTs (25 @ 460 + 25 @ 450) -> qty-weighted avg 455 with 0 mismatch
+    const splitGtts = reconcileKiteSync({
+      existingJournals: halfSold.journals,
+      gtts: [
+        {
+          status: 'active',
+          type: 'single',
+          condition: { tradingsymbol: 'MARINE', last_price: 482.0, trigger_values: [460.0] },
+          orders: [{ transaction_type: 'SELL', quantity: 25 }],
+        },
+        {
+          status: 'active',
+          type: 'single',
+          condition: { tradingsymbol: 'MARINE', last_price: 482.0, trigger_values: [450.0] },
+          orders: [{ transaction_type: 'SELL', quantity: 25 }],
+        },
+      ],
+      syncDate: '2026-12-29',
+    });
+    expect(splitGtts.journals[0].currentStopLoss).toBe(455);
+    expect(splitGtts.stats.gttWarningsCount).toBe(0);
+
+    // Forgot to resize GTT (still 100 qty for 50 open) -> still applies SL, flags mismatch warning
+    const staleGtt = reconcileKiteSync({
+      existingJournals: splitGtts.journals,
+      gtts: [
+        {
+          status: 'active',
+          type: 'single',
+          condition: { tradingsymbol: 'MARINE', last_price: 482.0, trigger_values: [458.0] },
+          orders: [{ transaction_type: 'SELL', quantity: 100 }],
+        },
+      ],
+      syncDate: '2026-12-29',
+    });
+    expect(staleGtt.journals[0].currentStopLoss).toBe(458);
+    expect(staleGtt.stats.gttWarningsCount).toBe(1);
+    expect(staleGtt.plan.gttWarnings[0]).toContain('MARINE: GTT qty 100 != open qty 50');
+  });
 });

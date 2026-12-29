@@ -914,10 +914,18 @@ export default function ZerodhaIntegration() {
     if (!name || !name.trim()) return null;
     const trimmed = name.trim();
     const id = `wl_${Date.now()}`;
-    const newWl = { id, name: trimmed, color: 'blue' };
 
     const currentData = appDataRef.current || appData || {};
     const updated = structuredClone(currentData);
+    const paramDefs = updated.paramDefinitions || {};
+    const newWl = {
+      id,
+      name: trimmed,
+      color: 'blue',
+      isDefault: false,
+      visibleParams: Object.keys(paramDefs),
+      visibleFilters: Object.keys(paramDefs).filter((k) => paramDefs[k]?.filterable),
+    };
     if (!Array.isArray(updated.watchlists)) {
       updated.watchlists = [];
     }

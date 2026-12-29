@@ -29,6 +29,9 @@ export function formatKiteSyncSummary(stats, debug = null) {
   if (stats.skippedOrphanExits > 0) {
     parts.push(`${stats.skippedOrphanExits} sell-only skipped (missing Buy cost)`);
   }
+  if (stats.gttWarningsCount > 0) {
+    parts.push(`${stats.gttWarningsCount} GTT qty mismatch`);
+  }
   return `Synced: ${parts.join(' · ')}`;
 }
 
