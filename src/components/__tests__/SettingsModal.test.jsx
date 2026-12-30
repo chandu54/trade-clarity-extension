@@ -11,6 +11,11 @@ vi.mock('../../services/ai', () => ({
   ]
 }));
 
+vi.mock('../../services/modelRegistry', () => ({
+  listLiveGeminiModels: vi.fn().mockResolvedValue([]),
+  clearModelCache: vi.fn().mockResolvedValue(undefined)
+}));
+
 describe('SettingsModal', () => {
   const mockData = {
     aiSettings: {
@@ -85,12 +90,22 @@ describe('SettingsModal', () => {
     fireEvent.change(modelSelect, { target: { value: 'custom_option' } });
     
     // 2. Find the input field (it should now be visible)
-    const customInput = screen.getByPlaceholderText(/e.g. gemini-1.5-pro/i);
-    fireEvent.change(customInput, { target: { value: 'gemini-1.5-pro' } });
+    const customInput = screen.getByPlaceholderText(/e.g. gemini-2.5-flash/i);
+    fireEvent.change(customInput, { target: { value: 'gemini-custom-test' } });
     
     fireEvent.click(screen.getByText('Save Changes'));
     
     const updatedData = props.setData.mock.calls[0][0](mockData);
-    expect(updatedData.aiSettings.model).toBe('gemini-1.5-pro');
+    expect(updatedData.aiSettings.model).toBe('gemini-custom-test');
+  });
+
+  it('includes Auto option and preferPro toggle', () => {
+    render(<SettingsModal {...props} />);
+    expect(screen.getByRole('option', { name: /Auto \(Recommended/i })).toBeDefined();
+    const preferProCheckbox = screen.getByLabelText(/Prefer Pro model for deep analysis/i);
+    fireEvent.click(preferProCheckbox);
+    fireEvent.click(screen.getByText('Save Changes'));
+    const updatedData = props.setData.mock.calls[0][0](mockData);
+    expect(updatedData.aiSettings.preferPro).toBe(true);
   });
 });

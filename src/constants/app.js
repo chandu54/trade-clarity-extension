@@ -10,6 +10,7 @@ export const EMPTY_DATA = {
   aiSettings: {
     apiKey: "",
     model: CONFIG.DEFAULT_AI_MODEL,
+    preferPro: false,
     systemPrompt: CONFIG.DEFAULT_SYSTEM_PROMPT,
     customPrompts: []
   }

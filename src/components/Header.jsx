@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { isMarketOpenForCountry } from "../utils/yahooFinanceMap";
 import { subscribeAutomationState, getActiveRunningAutomation } from "../services/automation/automationStateStore";
+import { getNotificationHistory, NOTIFICATION_HISTORY_KEY } from "../services/notificationService";
 
 const MENU_ITEMS = [
   {
@@ -129,10 +130,28 @@ const BookIcon = () => (
   </svg>
 );
 
-export default function Header({ activeTab, onTabChange, onOpenModal, _onClearAll, onManageTags, onManageWatchlists, theme, onToggleTheme, isFullscreen, onToggleFullscreen, onShowSettings, onShowUserGuide, country, setCountry }) {
+const BellIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="header-icon">
+    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+  </svg>
+);
+
+const BellOffIcon = () => (
+  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="header-icon" style={{ opacity: 0.6 }}>
+    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    <path d="M18.63 13A17.89 17.89 0 0 1 18 8" />
+    <path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14" />
+    <path d="M18 8a6 6 0 0 0-9.33-5" />
+    <line x1="1" y1="1" x2="23" y2="23" />
+  </svg>
+);
+
+export default function Header({ activeTab, onTabChange, onOpenModal, _onClearAll, onManageTags, onManageWatchlists, theme, onToggleTheme, isFullscreen, onToggleFullscreen, onShowSettings, onShowUserGuide, onShowNotifications, notificationsEnabled = true, country, setCountry }) {
   const [open, setOpen] = useState(false);
   const [regionOpen, setRegionOpen] = useState(false);
   const [activeAutomation, setActiveAutomation] = useState(getActiveRunningAutomation);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
   const menuRef = useRef(null);
   const regionRef = useRef(null);
 
@@ -141,6 +160,31 @@ export default function Header({ activeTab, onTabChange, onOpenModal, _onClearAl
       setActiveAutomation(getActiveRunningAutomation());
     });
     return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const updateCount = (list) => {
+      if (!active) return;
+      const count = Array.isArray(list) ? list.filter((item) => !item?.read).length : 0;
+      setUnreadAlerts(count);
+    };
+    getNotificationHistory().then(updateCount);
+
+    const handleStorageChange = (changes, areaName) => {
+      if (areaName === "local" && changes?.[NOTIFICATION_HISTORY_KEY]) {
+        updateCount(changes[NOTIFICATION_HISTORY_KEY].newValue);
+      }
+    };
+    if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+      chrome.storage.onChanged.addListener(handleStorageChange);
+    }
+    return () => {
+      active = false;
+      if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+        chrome.storage.onChanged.removeListener(handleStorageChange);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -274,6 +318,37 @@ export default function Header({ activeTab, onTabChange, onOpenModal, _onClearAl
           >
             <BookIcon />
             <span>Guide</span>
+          </button>
+
+          <button
+            className="nav-icon-btn"
+            onClick={onShowNotifications}
+            title={notificationsEnabled ? "Notifications & Alert Rules (On)" : "Notifications & Alert Rules (Off)"}
+            aria-label="Notifications & Alert Rules"
+            style={{ position: "relative" }}
+          >
+            {notificationsEnabled ? <BellIcon /> : <BellOffIcon />}
+            {unreadAlerts > 0 && (
+              <span
+                style={{
+                  position: "absolute",
+                  top: "2px",
+                  right: "2px",
+                  minWidth: "15px",
+                  height: "15px",
+                  padding: "0 4px",
+                  borderRadius: "999px",
+                  background: "#ef4444",
+                  color: "#fff",
+                  fontSize: "9px",
+                  fontWeight: 700,
+                  lineHeight: "15px",
+                  textAlign: "center",
+                }}
+              >
+                {unreadAlerts > 99 ? "99+" : unreadAlerts}
+              </span>
+            )}
           </button>
 
           <div className="settings-wrapper" ref={menuRef}>

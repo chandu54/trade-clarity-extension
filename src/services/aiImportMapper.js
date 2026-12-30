@@ -4,13 +4,15 @@
  */
 
 import { sanitizeString, sanitizeNumber, normalizeSymbol } from '../utils/tradeImportParser';
+import { inferCsvSchemaWithAI } from './ai';
+import { CONFIG } from '../constants/config';
 
 /**
  * Sends CSV snippet to Gemini AI to identify column mapping schema
  */
 export async function analyzeCSVWithAI(csvSnippet, aiSettings = {}) {
-  const apiKey = aiSettings?.apiKey || process.env.VITE_GEMINI_API_KEY || '';
-  const model = aiSettings?.model || 'gemini-2.5-flash';
+  const apiKey = aiSettings?.apiKey || import.meta.env?.VITE_GEMINI_API_KEY || '';
+  const model = aiSettings?.model || CONFIG.DEFAULT_AI_MODEL;
 
   if (!apiKey) {
     throw new Error('Gemini API key is missing. Please set your API key in Settings > AI Assistant.');
@@ -56,36 +58,10 @@ Do NOT include markdown backticks or any conversational text outside the JSON ob
 `;
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: promptText }] }],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 1024
-          }
-        })
-      }
-    );
-
-    if (!response.ok) {
-      const errJson = await response.json().catch(() => ({}));
-      throw new Error(errJson.error?.message || `AI Request Failed with status ${response.status}`);
-    }
-
-    const data = await response.json();
-    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    
-    // Extract JSON from output
-    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
+    const mapping = await inferCsvSchemaWithAI(apiKey, model, promptText);
+    if (!mapping || typeof mapping !== 'object') {
       throw new Error('AI output did not return a valid JSON mapping structure.');
     }
-
-    const mapping = JSON.parse(jsonMatch[0]);
     return mapping;
   } catch (error) {
     console.error('AI Schema Identification Error:', error);

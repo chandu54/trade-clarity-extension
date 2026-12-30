@@ -156,7 +156,8 @@ export async function loadData() {
   if (!data.aiSettings) {
     data.aiSettings = {
        apiKey: "",
-       model: CONFIG.DEFAULT_AI_MODEL,
+       model: CONFIG.AUTO_MODEL_ID || CONFIG.DEFAULT_AI_MODEL,
+       preferPro: false,
        systemPrompt: CONFIG.DEFAULT_SYSTEM_PROMPT,
        phenomenaPrompt: "",
        singleStockPrompt: "",
@@ -172,6 +173,10 @@ export async function loadData() {
   } else {
     // Migrate existing aiSettings to include new fields if they are missing
     let migrated = false;
+    if (data.aiSettings.preferPro === undefined) {
+      data.aiSettings.preferPro = false;
+      migrated = true;
+    }
     if (data.aiSettings.phenomenaPrompt === undefined) {
       data.aiSettings.phenomenaPrompt = "";
       migrated = true;

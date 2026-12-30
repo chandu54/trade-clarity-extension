@@ -12,6 +12,7 @@ import { useStockShortcuts } from "../hooks/useStockShortcuts";
 import { useToast } from "./ToastContext";
 import { useConfirm } from "./ConfirmContext";
 import { classifySectorsInBulk } from "../services/ai";
+import { CONFIG } from "../constants/config";
 import stockMetadata from "../constants/stockMetadata.json";
 import { searchStockUniverse, searchYahooSymbols } from "../services/stockUniverseService";
 import {
@@ -568,7 +569,7 @@ export default function StockGrid({
       // 2. AI Fallback for missing sector, scope, or themes
       if (remainingForAi.length > 0) {
         const apiKey = aiSettings?.apiKey;
-        const model = aiSettings?.model || "gemini-2.5-flash";
+        const model = aiSettings?.model || CONFIG.DEFAULT_AI_MODEL;
 
         if (!apiKey || !apiKey.trim()) {
           if (fullyResolvedLocalCount > 0) {

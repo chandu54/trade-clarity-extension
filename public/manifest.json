@@ -2,7 +2,7 @@
   "name": "TradeClarity.market",
   "description": "Professional swing trading research terminal. Organize watchlists weekly, quantify setups, Journaling and get AI insights.",
   "author": "TradeClarity Team",
-  "version": "3.5.2",
+  "version": "3.6.0",
   "manifest_version": 3,
   "permissions": [
     "storage",
@@ -10,6 +10,9 @@
     "alarms",
     "identity",
     "declarativeNetRequestWithHostAccess"
+  ],
+  "optional_permissions": [
+    "notifications"
   ],
   "host_permissions": [
     "https://query1.finance.yahoo.com/*",

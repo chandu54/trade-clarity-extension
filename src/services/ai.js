@@ -1,5 +1,11 @@
 import { CONFIG } from "../constants/config";
 import { CANONICAL_MACRO_THEMES, normalizeMacroTheme, normalizeThematicVectors } from "../constants/thematicCatalog";
+import {
+  getCandidateModelsForTier,
+  markModelCooldown,
+  recordModelOutcome,
+  listLiveGeminiModels,
+} from "./modelRegistry";
 
 export const PROMPT_TEMPLATES = [
   {
@@ -231,7 +237,13 @@ export async function getAiAnalysis(
   );
 
   try {
-    return await fetchGemini(apiKey, prompt, customModel, isCustom);
+    const tier = isCustom
+      ? CONFIG.MODEL_TIERS.REASONING_TEXT
+      : CONFIG.MODEL_TIERS.BALANCED_JSON;
+    return await fetchGemini(apiKey, prompt, customModel, isCustom, 3, false, true, null, {
+      tier,
+      expectJson: !isCustom,
+    });
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
     // Security: Ensure the error message doesn't contain the raw API key if it's logged
@@ -315,7 +327,10 @@ export async function getSingleStockAnalysis(
 
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
-    return await fetchGemini(apiKey, prompt, modelToUse, true, 3, true); // Use isCustom=true, retries=3, skipCircuitBreaker=true (VIP lane)
+    return await fetchGemini(apiKey, prompt, modelToUse, true, 3, true, true, null, {
+      tier: CONFIG.MODEL_TIERS.REASONING_TEXT,
+      expectJson: false,
+    }); // Use isCustom=true, retries=3, skipCircuitBreaker=true (VIP lane)
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
     const safeErrorMsg =
@@ -433,7 +448,10 @@ export async function getBulkStockVerdicts(
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
     // Pass skipCircuitBreaker=true so transient 429s trigger 65s wait countdown without showing yellow block banner prematurely
-    return await fetchGemini(apiKey, prompt, modelToUse, false, 3, true);
+    return await fetchGemini(apiKey, prompt, modelToUse, false, 3, true, true, null, {
+      tier: CONFIG.MODEL_TIERS.FAST_JSON,
+      expectJson: true,
+    });
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
     const safeErrorMsg =
@@ -457,7 +475,40 @@ export async function testConnection(apiKey, model) {
   const prompt = 'Test connection. Respond with valid JSON: { "status": "OK" }';
   let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
 
-  return await fetchGemini(apiKey, prompt, modelToUse);
+  return await fetchGemini(apiKey, prompt, modelToUse, false, 3, false, true, null, {
+    tier: CONFIG.MODEL_TIERS.FAST_JSON,
+    expectJson: true,
+  });
+}
+
+/**
+ * Shared AI CSV schema inference helper (routes through unified fetchGemini transport).
+ */
+export async function inferCsvSchemaWithAI(apiKey, model, promptText) {
+  const cleanKey = apiKey ? String(apiKey).trim() : "";
+  if (!cleanKey) {
+    throw new Error("Gemini API key is missing. Please set your API key in Settings > AI Assistant.");
+  }
+  const modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
+  return await fetchGemini(cleanKey, promptText, modelToUse, false, 2, true, true, null, {
+    tier: CONFIG.MODEL_TIERS.FAST_JSON,
+    expectJson: true,
+    generationConfigOverrides: { temperature: 0.1 },
+  });
+}
+
+/**
+ * Extracts visible text from a Gemini generateContent response while
+ * filtering out internal thinking parts (`thought: true`).
+ */
+export function extractResponseText(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  return parts
+    .filter((p) => !p?.thought && typeof p?.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
 }
 
 /**
@@ -485,9 +536,22 @@ export function parseAiError(error) {
 
   const isInvalidKey =
     rawMsg.includes("API Key") ||
+    rawMsg.includes("API key") ||
     rawMsg.includes("API_KEY_INVALID") ||
-    rawMsg.includes("400") ||
+    rawMsg.includes("401") ||
     rawMsg.includes("403");
+
+  const isModelUnavailable =
+    rawMsg.includes("404") ||
+    rawMsg.includes("is not found") ||
+    rawMsg.includes("no longer available") ||
+    rawMsg.includes("deprecated") ||
+    rawMsg.includes("MODEL_UNAVAILABLE");
+
+  const isInvalidRequest =
+    !isInvalidKey &&
+    !isModelUnavailable &&
+    (rawMsg.includes("400") || rawMsg.includes("INVALID_ARGUMENT"));
 
   const isUnavailable =
     rawMsg.includes("500") ||
@@ -506,6 +570,12 @@ export function parseAiError(error) {
     type = "INVALID_KEY";
     message =
       "Invalid Gemini API Key. Google Gemini rejected the provided API key. Please check or update your key in Settings.";
+  } else if (isModelUnavailable) {
+    type = "MODEL_UNAVAILABLE";
+    message = `Selected Gemini model is unavailable or retired. ${rawMsg}`;
+  } else if (isInvalidRequest) {
+    type = "INVALID_REQUEST";
+    message = `Gemini rejected the request payload: ${rawMsg}`;
   } else if (isUnavailable) {
     type = "SERVICE_UNAVAILABLE";
     message =
@@ -597,6 +667,22 @@ async function incrementAiFailureCount(errMsg) {
   await updateAiState(newFailures, blockedUntil);
 }
 
+async function getAiPreferPro() {
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(["trading_app_data"], (res) => {
+        resolve(Boolean(res?.trading_app_data?.aiSettings?.preferPro));
+      });
+    });
+  }
+  try {
+    const db = JSON.parse(localStorage.getItem("trading_app_data")) || {};
+    return Boolean(db.aiSettings?.preferPro);
+  } catch {
+    return false;
+  }
+}
+
 async function fetchGemini(
   apiKey,
   prompt,
@@ -606,6 +692,7 @@ async function fetchGemini(
   skipCircuitBreaker = false,
   enableFallback = true,
   externalSignal = null,
+  options = {},
 ) {
   // Check if AI is currently blocked
   const state = await getAiState();
@@ -620,14 +707,47 @@ async function fetchGemini(
     );
   }
 
-  // 1. Clean the model ID (ensure no redundant prefix)
-  const cleanModel = (model || CONFIG.DEFAULT_AI_MODEL).replace(
-    /^models\//,
-    "",
-  );
+  const tier =
+    options.tier ||
+    (isCustom ? CONFIG.MODEL_TIERS.REASONING_TEXT : CONFIG.MODEL_TIERS.FAST_JSON);
+  const expectJson =
+    options.expectJson !== undefined ? options.expectJson : !isCustom;
+  const preferPro =
+    options.preferPro !== undefined
+      ? options.preferPro
+      : await getAiPreferPro();
+  const attemptedModels = options.attemptedModels || new Set();
 
-  // 2. Base URL for v1beta (Required for verified 2.5 / 3.0 models)
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${apiKey}`;
+  // Resolve ordered candidate list via 3-tier modelRegistry
+  const requestedModel = String(model || CONFIG.DEFAULT_AI_MODEL || "")
+    .replace(/^models\//, "")
+    .trim();
+  const candidates = await getCandidateModelsForTier(tier, {
+    apiKey,
+    userModel: requestedModel,
+    preferPro,
+    exclude: Array.from(attemptedModels),
+    allowNetworkDiscovery: Boolean(options.allowNetworkDiscovery),
+  });
+
+  const cleanModel =
+    candidates[0] ||
+    (requestedModel && requestedModel !== CONFIG.AUTO_MODEL_ID
+      ? requestedModel
+      : CONFIG.FALLBACK_MODELS?.[0] || "gemini-2.5-flash");
+
+  // Single endpoint constant; keep API key in header only (never query string)
+  const baseUrl = (
+    CONFIG.GEMINI_API_URL ||
+    "https://generativelanguage.googleapis.com/v1beta/models/"
+  ).replace(/\/+$/, "");
+  const url = `${baseUrl}/${cleanModel}:generateContent`;
+
+  const generationConfig = {
+    ...(expectJson ? { responseMimeType: "application/json" } : {}),
+    ...(options.generationConfigOverrides || {}),
+  };
+  const hasGenerationConfig = Object.keys(generationConfig).length > 0;
 
   for (let attempt = 1; attempt <= retries; attempt++) {
     if (externalSignal?.aborted) {
@@ -641,6 +761,7 @@ async function fetchGemini(
     }
     // 45-second timeout per API request (prevents background fetch sockets from hanging indefinitely)
     const timeoutId = setTimeout(() => controller.abort(), 45000);
+    const requestStartedAt = Date.now();
 
     try {
       const response = await fetch(url, {
@@ -652,11 +773,7 @@ async function fetchGemini(
         signal: controller.signal,
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: isCustom
-            ? undefined
-            : {
-                responseMimeType: "application/json",
-              },
+          generationConfig: hasGenerationConfig ? generationConfig : undefined,
         }),
       });
 
@@ -680,9 +797,22 @@ async function fetchGemini(
           errMessage.includes("RESOURCE_EXHAUSTED") ||
           errMessage.includes("QuotaExceeded");
 
+        // Paid-only / unavailable-on-free-tier model (e.g. `limit: 0, model: gemini-4-carbon`)
+        // Retrying after 35s will NEVER succeed—cool it down 24h and fall back cleanly.
+        const isZeroQuotaModel =
+          isQuota && /\blimit:\s*0\b/i.test(errMessage);
+
+        const isModelSpecific400 =
+          response.status === 400 &&
+          /not found|no longer available|deprecated|not supported for generatecontent|model.*invalid/i.test(
+            errMessage,
+          );
+
         const isModelUnavailable =
           response.status === 404 ||
           response.status === 503 ||
+          isZeroQuotaModel ||
+          isModelSpecific400 ||
           errMessage.includes("no longer available") ||
           errMessage.includes("is not found") ||
           errMessage.includes("deprecated") ||
@@ -690,22 +820,50 @@ async function fetchGemini(
           errMessage.includes("overloaded") ||
           errMessage.includes("temporarily unavailable");
 
-        // Model Fallback on 404 (deprecated) or 503 (high demand / server overload)
+        // Model Fallback on 404 (deprecated), 503 (high demand), model-400, or limit:0 free-tier 429
         if (isModelUnavailable) {
+          const cooldownReason =
+            response.status === 503
+              ? "503"
+              : isModelSpecific400
+                ? "400"
+                : "404";
+          await markModelCooldown(cleanModel, cooldownReason);
+          await recordModelOutcome(cleanModel, {
+            ok: false,
+            latencyMs: Date.now() - requestStartedAt,
+            status: response.status,
+            tier,
+          });
+          attemptedModels.add(cleanModel);
+
           if (enableFallback) {
-            const fallbackChain = CONFIG.FALLBACK_MODELS || [
-              "gemini-2.5-flash",
-              "gemini-3.8-flash",
-              "gemini-3.6-flash",
-              "gemini-3.5-flash",
-              "gemini-2.0-flash",
-            ];
-            const currentIdx = fallbackChain.indexOf(cleanModel);
-            const remainingModels =
-              currentIdx >= 0
-                ? fallbackChain.slice(currentIdx + 1)
-                : fallbackChain.filter((m) => m !== cleanModel);
-            const nextModel = remainingModels[0];
+            let refreshedLiveOnce = Boolean(options.refreshedLiveOnce);
+            // Force-refresh live models once on a real 404 in Auto mode
+            if (
+              response.status === 404 &&
+              !refreshedLiveOnce &&
+              requestedModel === CONFIG.AUTO_MODEL_ID
+            ) {
+              refreshedLiveOnce = true;
+              await listLiveGeminiModels(apiKey, { forceRefresh: true }).catch(() => {});
+            }
+
+            // Follow Google's explicit replacement hint in 404 messages when available
+            const successorMatch = errMessage.match(/use models\/([a-z0-9._-]+)/i);
+            const suggestedSuccessor = successorMatch?.[1]?.trim() || "";
+            const nextCandidates = await getCandidateModelsForTier(tier, {
+              apiKey,
+              userModel: CONFIG.AUTO_MODEL_ID,
+              preferPro,
+              exclude: Array.from(attemptedModels),
+              allowNetworkDiscovery: false,
+              skipNetworkDiscovery: true,
+            });
+            const nextModel =
+              suggestedSuccessor && !attemptedModels.has(suggestedSuccessor)
+                ? suggestedSuccessor
+                : nextCandidates[0];
             if (nextModel) {
               console.warn(
                 `[Model Fallback] Model ${cleanModel} unavailable or experiencing high demand (${response.status}: ${errMessage}). Automatically switching request to fallback model ${nextModel}...`,
@@ -735,8 +893,16 @@ async function fetchGemini(
                 isCustom,
                 retries,
                 skipCircuitBreaker,
-                remainingModels.length > 1,
+                nextCandidates.length > 1,
                 externalSignal,
+                {
+                  ...options,
+                  tier,
+                  expectJson,
+                  preferPro,
+                  attemptedModels,
+                  refreshedLiveOnce,
+                },
               );
             }
           }
@@ -768,15 +934,21 @@ async function fetchGemini(
       }
 
       const data = await response.json();
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const text = extractResponseText(data);
 
       if (!text) throw new Error("Empty response from Gemini");
 
       await resetAiFailureCount();
+      await recordModelOutcome(cleanModel, {
+        ok: true,
+        latencyMs: Date.now() - requestStartedAt,
+        status: 200,
+        tier,
+      });
       if (externalSignal) {
         externalSignal.removeEventListener("abort", abortHandler);
       }
-      return parseResponse(text, isCustom);
+      return parseResponse(text, isCustom, expectJson);
     } catch (error) {
       clearTimeout(timeoutId);
       if (externalSignal) {
@@ -797,6 +969,111 @@ async function fetchGemini(
         finalError = new Error("The AI request timed out. Please try again.", {
           cause: error,
         });
+
+        // Put hung model on short cooldown and fall back immediately instead of burning 3x45s on it
+        await markModelCooldown(cleanModel, "503");
+        await recordModelOutcome(cleanModel, {
+          ok: false,
+          latencyMs: Date.now() - requestStartedAt,
+          status: 408,
+          tier,
+        });
+        attemptedModels.add(cleanModel);
+        const timeoutFallbackCount = Number(options.timeoutFallbackCount || 0);
+        if (enableFallback && timeoutFallbackCount < 2) {
+          const nextCandidates = await getCandidateModelsForTier(tier, {
+            apiKey,
+            userModel: CONFIG.AUTO_MODEL_ID,
+            preferPro,
+            exclude: Array.from(attemptedModels),
+            allowNetworkDiscovery: false,
+            skipNetworkDiscovery: true,
+          });
+          const nextModel = nextCandidates[0];
+          if (nextModel) {
+            console.warn(
+              `[Model Fallback] Model ${cleanModel} timed out after 45s. Cooling down and switching request to ${nextModel}...`,
+            );
+            if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+              try {
+                const res = chrome.runtime.sendMessage({
+                  action: "MODEL_FALLBACK_TRIGGERED",
+                  payload: {
+                    primaryModel: cleanModel,
+                    fallbackModel: nextModel,
+                  },
+                });
+                if (res && typeof res.catch === "function") res.catch(() => {});
+              } catch (_e) {
+                // Ignore extension messaging errors in non-extension environments
+              }
+            }
+            return await fetchGemini(
+              apiKey,
+              prompt,
+              nextModel,
+              isCustom,
+              retries,
+              skipCircuitBreaker,
+              nextCandidates.length > 1,
+              externalSignal,
+              {
+                ...options,
+                tier,
+                expectJson,
+                preferPro,
+                attemptedModels,
+                timeoutFallbackCount: timeoutFallbackCount + 1,
+              },
+            );
+          }
+        }
+      }
+
+      // If a model returns malformed JSON when strict JSON is required, fall back to the next model
+      if (error.code === "INVALID_JSON_RESPONSE" && enableFallback) {
+        await recordModelOutcome(cleanModel, {
+          ok: false,
+          latencyMs: Date.now() - requestStartedAt,
+          status: 422,
+          tier,
+        });
+        attemptedModels.add(cleanModel);
+        const jsonFallbackCount = Number(options.jsonFallbackCount || 0);
+        if (jsonFallbackCount < 2) {
+          const nextCandidates = await getCandidateModelsForTier(tier, {
+            apiKey,
+            userModel: CONFIG.AUTO_MODEL_ID,
+            preferPro,
+            exclude: Array.from(attemptedModels),
+            allowNetworkDiscovery: false,
+            skipNetworkDiscovery: true,
+          });
+          const nextModel = nextCandidates[0];
+          if (nextModel) {
+            console.warn(
+              `[Model Fallback] Model ${cleanModel} returned invalid JSON. Switching request to ${nextModel}...`,
+            );
+            return await fetchGemini(
+              apiKey,
+              prompt,
+              nextModel,
+              isCustom,
+              retries,
+              skipCircuitBreaker,
+              nextCandidates.length > 1,
+              externalSignal,
+              {
+                ...options,
+                tier,
+                expectJson,
+                preferPro,
+                attemptedModels,
+                jsonFallbackCount: jsonFallbackCount + 1,
+              },
+            );
+          }
+        }
       }
 
       // If more retries remain for non-rate-limit transient network errors, wait and retry attempt
@@ -827,7 +1104,7 @@ async function fetchGemini(
   throw new Error("Gemini API request failed after all retries.");
 }
 
-function parseResponse(text, _isCustom = false) {
+function parseResponse(text, isCustom = false, expectJson = !isCustom) {
   try {
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
@@ -837,7 +1114,15 @@ function parseResponse(text, _isCustom = false) {
       }
     }
   } catch {
-    // If JSON parsing fails, fallback to rawText object
+    // Fall through to strict JSON check or rawText fallback
+  }
+
+  if (expectJson && !isCustom) {
+    const err = new Error(
+      "INVALID_JSON_RESPONSE: Gemini returned malformed or non-JSON output.",
+    );
+    err.code = "INVALID_JSON_RESPONSE";
+    throw err;
   }
 
   return { isCustom: true, rawText: text };
@@ -1014,7 +1299,10 @@ export async function getWeeklyJournalFeedback(
 
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
-    const response = await fetchGemini(apiKey, prompt, modelToUse, true);
+    const response = await fetchGemini(apiKey, prompt, modelToUse, true, 3, false, true, null, {
+      tier: CONFIG.MODEL_TIERS.REASONING_TEXT,
+      expectJson: false,
+    });
     return response.rawText;
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
@@ -1155,7 +1443,10 @@ export async function getPortfolioAnalysis(
 
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
-    const response = await fetchGemini(apiKey, prompt, modelToUse, true);
+    const response = await fetchGemini(apiKey, prompt, modelToUse, true, 3, false, true, null, {
+      tier: CONFIG.MODEL_TIERS.REASONING_TEXT,
+      expectJson: false,
+    });
     return response.rawText;
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
@@ -1228,7 +1519,10 @@ export async function getStockTradeAnalysis(
 
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
-    const response = await fetchGemini(apiKey, prompt, modelToUse, true);
+    const response = await fetchGemini(apiKey, prompt, modelToUse, true, 3, false, true, null, {
+      tier: CONFIG.MODEL_TIERS.REASONING_TEXT,
+      expectJson: false,
+    });
     return response.rawText;
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
@@ -1289,7 +1583,10 @@ export async function getRiskSuggestions(
   try {
     let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
     // Use isCustom=false to parse response as JSON
-    return await fetchGemini(apiKey, prompt, modelToUse, false);
+    return await fetchGemini(apiKey, prompt, modelToUse, false, 3, false, true, null, {
+      tier: CONFIG.MODEL_TIERS.BALANCED_JSON,
+      expectJson: true,
+    });
   } catch (error) {
     const errorMsg = error.message || "Unknown error";
     const safeErrorMsg =
@@ -1446,7 +1743,10 @@ export async function classifySectorsInBulk(
       try {
         attempts++;
         // Use skipCircuitBreaker=true so transient bulk errors do NOT lock out single-stock analysis
-        const res = await fetchGemini(apiKey, prompt, modelToUse, false, 2, true, true, signal);
+        const res = await fetchGemini(apiKey, prompt, modelToUse, false, 2, true, true, signal, {
+          tier: CONFIG.MODEL_TIERS.FAST_JSON,
+          expectJson: true,
+        });
         if (res && typeof res === "object") {
           for (const sym of Object.keys(res)) {
             if (res[sym]) {
@@ -1645,7 +1945,10 @@ Return ONLY a strict JSON object format without markdown block:
 
   let modelToUse = model || CONFIG.DEFAULT_AI_MODEL;
   try {
-    const res = await fetchGemini(apiKey, prompt, modelToUse, false, 3, true);
+    const res = await fetchGemini(apiKey, prompt, modelToUse, false, 3, true, true, null, {
+      tier: CONFIG.MODEL_TIERS.BALANCED_JSON,
+      expectJson: true,
+    });
     if (res && typeof res === "object") {
       const macroTheme = typeof res.macroTheme === "string" ? normalizeMacroTheme(res.macroTheme.trim()) : "";
       let thematicVectors = Array.isArray(res.thematicVectors)

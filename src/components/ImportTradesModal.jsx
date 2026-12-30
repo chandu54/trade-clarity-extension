@@ -30,6 +30,7 @@ export default function ImportTradesModal({
   onClose,
   _country = 'IN',
   existingJournals = [],
+  aiSettings = {},
   onImportSuccess,
   onReconcileJournals
 }) {
@@ -183,7 +184,7 @@ export default function ImportTradesModal({
       if (mode === 'ai_auto') {
         // Send snippet to AI
         const snippet = csvText.split('\n').slice(0, 15).join('\n');
-        analyzeCSVWithAI(snippet)
+        analyzeCSVWithAI(snippet, aiSettings)
           .then(mapping => {
             setAiMapping(mapping);
             setShowAiConfirm(true);
@@ -255,7 +256,7 @@ export default function ImportTradesModal({
     } finally {
       setIsProcessing(false);
     }
-  }, [importMode, defaultRiskPct, defaultSetup, excludeEtfs]);
+  }, [importMode, defaultRiskPct, defaultSetup, excludeEtfs, aiSettings]);
 
   // Core file processing logic
   const handleFileSelected = (file) => {
@@ -496,7 +497,7 @@ export default function ImportTradesModal({
   if (!isOpen) return null;
 
   return (
-    <Modal isOpen={isOpen} onClose={handleClose} title="Import Trades (Beta) — India (IN)" maxWidth="modal-research !max-w-[1280px] !w-[94vw]">
+    <Modal isOpen={isOpen} onClose={handleClose} title="Import Trades — India (IN)" maxWidth="modal-research !max-w-[1280px] !w-[94vw]">
       <div className="flex flex-col gap-5 p-5 sm:p-6 text-slate-800 dark:text-slate-100 overflow-y-auto flex-1">
 
         {/* Source Switcher: File Upload vs Live Kite MCP Sync */}

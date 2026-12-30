@@ -658,3 +658,31 @@ All valuation, price, and turnover metrics automatically render in canonical mar
 - **High-Contrast Selection**: Select individual rows or use the header _Select All_ checkbox.
 - **Tag & Import**: Click **+ Tag & Import to Current Week** to immediately copy selected IPOs into your active week's Watchlist tagged as **IPO**.
 - **Unified Routine**: Once imported, evaluate setup checklist scores, run custom Gemini AI prompts, and track execution in the Trading Journal.
+
+---
+
+## 🔔 Notifications & Alert Center (v3.6.0)
+
+TradeClarity includes a built-in **Notification Center** accessible from the **bell icon** in the top-right header. It works in the background even when the Journal or dashboard tab is closed (as long as Chrome is open).
+
+### 1. Permissions & Consent
+- Notifications use Chrome's **optional permission** (`optional_permissions: ["notifications"]`), so installing or updating the extension never forces notification access.
+- Open **Bell Icon → Rules** and click **Allow Notifications** if you want native desktop banners. If declined or toggled off, all other TradeClarity features continue working normally.
+
+### 2. Alert Types You Can Enable
+- **Open Position SL Alerts**: Checks open journal positions with an active stop-loss during market hours (**1 / 5 / 15 min** interval; default **5 min**).
+  - **Warning Buffer (% above SL)**: Defaults to **1%** (e.g., for a `-5%` SL, alerts around `-4%` drawdown). Increase it to **2%–3%** for earlier heads-up warnings.
+  - **Smart Dedupe**: Alerts once per symbol per level per day (`Approaching SL`), and escalates cleanly to **`SL Hit`** if the price crosses your stop-loss.
+- **Unprotected Position / GTT Mismatch**: Alerts after Kite MCP or Console Tradebook sync if an open position has no stop-loss set or a GTT quantity mismatch.
+- **Upcoming Earnings on Open Positions**: Daily heads-up when an open position reports earnings within your configured **Notify days ahead** window (default **3 days**).
+- **Bulk AI Analysis Complete**: Notifies when a long-running background Bulk AI analysis finishes or fails.
+
+### 3. Using the Alerts Feed
+- Switch to the **Alerts** tab inside the bell icon modal to review every Chrome notification logged by TradeClarity.
+- Alerts are **grouped by day** (`Today`, `Yesterday`, or date) with collapsible headers, **filter pills** (`All`, `Unread`, and category filters), and color-coded category badges.
+- Use the **checkmark icon** on each card to toggle **Mark as read / unread**, the **trash icon** to delete a single notification, or **Mark all read** / **Clear all** at the top.
+- Deleting an alert card removes it from your visual history without resetting the daily dedupe guard (so tidying your inbox won't re-trigger the same alert 5 minutes later).
+
+### 4. Testing Your Setup
+Inside **Bell Icon → Rules**, click **Send Test Alert** to verify your OS/Chrome notification banner immediately.
+

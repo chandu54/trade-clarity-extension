@@ -5,16 +5,22 @@ import {
   PROMPT_TEMPLATES,
   classifySectorsInBulk,
   getSingleStockAnalysis,
+  extractResponseText,
+  parseAiError,
 } from "../ai";
+import { clearModelCache, _resetModelRegistryMemoryForTests } from "../modelRegistry";
 
 // Mock fetch
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
 
 describe("ai service", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     fetchMock.mockReset();
     vi.clearAllMocks();
+    localStorage.clear();
+    _resetModelRegistryMemoryForTests();
+    await clearModelCache();
   });
 
   describe("classifySectorsInBulk", () => {
@@ -322,6 +328,25 @@ describe("ai service", () => {
         .rejects.toThrow("The AI request timed out");
     });
 
+    it("should fall back to next model when primary model times out (AbortError)", async () => {
+      const abortError = new Error("Aborted");
+      abortError.name = "AbortError";
+      fetchMock
+        .mockRejectedValueOnce(abortError)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({
+            candidates: [{ content: { parts: [{ text: '{"status": "OK_AFTER_TIMEOUT"}' }] } }]
+          })
+        });
+
+      const result = await testConnection(apiKey, "gemini-3.8-flash");
+      expect(result.status).toBe("OK_AFTER_TIMEOUT");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0][0]).toContain("gemini-3.8-flash");
+      expect(fetchMock.mock.calls[1][0]).not.toContain("gemini-3.8-flash");
+    });
+
     it("should automatically fall back when primary model is deprecated or unavailable (404)", async () => {
       fetchMock
         .mockResolvedValueOnce({
@@ -387,6 +412,114 @@ describe("ai service", () => {
 
       await expect(testConnection(apiKey, "gemini-2.5-flash")).rejects.toThrow("RESOURCE_EXHAUSTED");
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("should fall back on 429 with limit: 0 (model unavailable on free tier)", async () => {
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          json: () =>
+            Promise.resolve({
+              error: {
+                message:
+                  "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0, model: gemini-4-carbon",
+              },
+            }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              candidates: [{ content: { parts: [{ text: '{"status": "OK_FREE_TIER"}' }] } }],
+            }),
+        });
+
+      const result = await testConnection(apiKey, "gemini-4-carbon");
+      expect(result.status).toBe("OK_FREE_TIER");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("should follow Google's suggested replacement model on 404", async () => {
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 404,
+          json: () =>
+            Promise.resolve({
+              error: {
+                message:
+                  "This model models/gemini-4-argon is no longer available to new users. Please update your code to use models/gemini-4-carbon for the latest features.",
+              },
+            }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              candidates: [{ content: { parts: [{ text: '{"status": "OK_SUCCESSOR"}' }] } }],
+            }),
+        });
+
+      const result = await testConnection(apiKey, "gemini-4-argon");
+      expect(result.status).toBe("OK_SUCCESSOR");
+      expect(fetchMock.mock.calls[1][0]).toContain("gemini-4-carbon");
+    });
+
+    it("should fall back to next model when INVALID_JSON_RESPONSE occurs", async () => {
+      fetchMock
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              candidates: [{ content: { parts: [{ text: "Sorry, not valid JSON output." }] } }],
+            }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              candidates: [{ content: { parts: [{ text: '{"status": "OK_JSON_FALLBACK"}' }] } }],
+            }),
+        });
+
+      const result = await testConnection(apiKey, "gemini-3.1-flash-lite");
+      expect(result.status).toBe("OK_JSON_FALLBACK");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("should exclude thought:true parts in extractResponseText", () => {
+      const text = extractResponseText({
+        candidates: [{
+          content: {
+            parts: [
+              { text: "internal reasoning...", thought: true },
+              { text: '{"status": "OK"}' },
+            ],
+          },
+        }],
+      });
+      expect(text).toBe('{"status": "OK"}');
+    });
+
+    it("should classify 400 payload errors separately from 401/403 API key errors", () => {
+      expect(parseAiError("401 Unauthorized").type).toBe("INVALID_KEY");
+      expect(parseAiError("403 Forbidden").type).toBe("INVALID_KEY");
+      expect(parseAiError("404 models/gemini-old is not found").type).toBe("MODEL_UNAVAILABLE");
+      expect(parseAiError("400 INVALID_ARGUMENT: unknown field thinking_budget").type).toBe("INVALID_REQUEST");
+    });
+
+    it("should send API key via x-goog-api-key header and not in URL query string", async () => {
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          candidates: [{ content: { parts: [{ text: '{"status": "OK"}' }] } }]
+        })
+      });
+
+      await testConnection(apiKey, "gemini-2.5-flash");
+      expect(fetchMock.mock.calls[0][0]).not.toContain("key=");
+      expect(fetchMock.mock.calls[0][1].headers["x-goog-api-key"]).toBe(apiKey);
     });
   });
 });

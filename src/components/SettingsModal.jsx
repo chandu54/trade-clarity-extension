@@ -1,20 +1,65 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import Modal from "./Modal";
 import { testConnection, PROMPT_TEMPLATES } from "../services/ai";
+import { listLiveGeminiModels, clearModelCache } from "../services/modelRegistry";
 import { CONFIG } from "../constants/config";
 import { useConfirm } from "./ConfirmContext";
 
-const KNOWN_MODELS = CONFIG.MODELS;
+const SEED_MODELS = CONFIG.MODELS;
+const AUTO_MODEL_ID = CONFIG.AUTO_MODEL_ID || "auto";
+
+const formatLiveModelOption = (m) => {
+  const suffix =
+    m.stability === "preview"
+      ? " (Preview)"
+      : m.stability === "alias"
+        ? " (Alias)"
+        : m.stability === "exp"
+          ? " (Experimental)"
+          : "";
+  return {
+    value: m.id,
+    label: `${m.displayName || m.id}${suffix}`,
+    stability: m.stability,
+  };
+};
 
 const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
   const [activeTab, setActiveTab] = useState("general");
   const [libraryCategory, setLibraryCategory] = useState("watchlist");
   const [apiKey, setApiKey] = useState(() => data?.aiSettings?.apiKey || "");
   const [model, setModel] = useState(() => data?.aiSettings?.model || CONFIG.DEFAULT_AI_MODEL);
+  const [preferPro, setPreferPro] = useState(() => Boolean(data?.aiSettings?.preferPro));
+  const [liveModels, setLiveModels] = useState([]);
+  const [isLoadingModels, setIsLoadingModels] = useState(false);
+  const [modelListSource, setModelListSource] = useState("seed"); // "live" | "seed"
+
+  const availableModels = useMemo(() => {
+    if (liveModels.length > 0) {
+      return liveModels.map(formatLiveModelOption);
+    }
+    return SEED_MODELS.map((m) => ({
+      value: m.value,
+      label: m.label,
+      stability: m.value.includes("preview") ? "preview" : "stable",
+    }));
+  }, [liveModels]);
+
+  const isKnownModelId = useCallback(
+    (modelId) => {
+      if (!modelId || modelId === AUTO_MODEL_ID) return true;
+      return (
+        availableModels.some((m) => m.value === modelId) ||
+        SEED_MODELS.some((m) => m.value === modelId)
+      );
+    },
+    [availableModels],
+  );
+
   const [isCustomModel, setIsCustomModel] = useState(() => {
     const savedModel = data?.aiSettings?.model;
-    if (savedModel) {
-      return !KNOWN_MODELS.some((m) => m.value === savedModel);
+    if (savedModel && savedModel !== AUTO_MODEL_ID) {
+      return !SEED_MODELS.some((m) => m.value === savedModel);
     }
     return false;
   });
@@ -39,18 +84,55 @@ const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   const [prevData, setPrevData] = useState(data);
 
+  const refreshLiveModels = useCallback(async (keyToUse, forceRefresh = false) => {
+    const cleanKey = (keyToUse || "").trim();
+    if (cleanKey.length < 30) {
+      setLiveModels([]);
+      setModelListSource("seed");
+      return;
+    }
+    setIsLoadingModels(true);
+    try {
+      const discovered = await listLiveGeminiModels(cleanKey, { forceRefresh });
+      if (Array.isArray(discovered) && discovered.length > 0) {
+        setLiveModels(discovered);
+        setModelListSource("live");
+      } else {
+        setModelListSource("seed");
+      }
+    } catch {
+      setModelListSource("seed");
+    } finally {
+      setIsLoadingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const savedKey = (data?.aiSettings?.apiKey || "").trim();
+    if (savedKey.length >= 30) {
+      refreshLiveModels(savedKey, false);
+    }
+  }, [isOpen, data?.aiSettings?.apiKey, refreshLiveModels]);
+
   if (isOpen !== prevIsOpen || data !== prevData) {
     setPrevIsOpen(isOpen);
     setPrevData(data);
     if (isOpen && data?.aiSettings) {
       setIsPro(data.isPro || false);
-      const { apiKey: savedKey, model: savedModel, promptLibrary } = data.aiSettings;
+      const {
+        apiKey: savedKey,
+        model: savedModel,
+        preferPro: savedPreferPro,
+        promptLibrary,
+      } = data.aiSettings;
 
       setApiKey(savedKey || "");
+      setPreferPro(Boolean(savedPreferPro));
       
       if (savedModel) {
         setModel(savedModel);
-        const isKnown = KNOWN_MODELS.some((m) => m.value === savedModel);
+        const isKnown = isKnownModelId(savedModel);
         setIsCustomModel(!isKnown);
       } else {
         setModel(CONFIG.DEFAULT_AI_MODEL);
@@ -67,11 +149,15 @@ const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
 
   const handleSave = () => {
     const apiKeyChanged = apiKey !== data?.aiSettings?.apiKey;
+    if (apiKeyChanged) {
+      clearModelCache().catch(() => {});
+    }
     setData((prev) => {
       const nextAiSettings = {
         ...prev.aiSettings,
         apiKey: apiKey,
-        model: (model || "").trim(),
+        model: (model || "").trim() || CONFIG.DEFAULT_AI_MODEL,
+        preferPro: Boolean(preferPro),
         promptLibrary: library,
       };
       if (apiKeyChanged) {
@@ -257,7 +343,11 @@ const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
                   <input id="apiKey" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Paste your Gemini API key here..." className="settings-input-v2" />
                   <button type="button" className="outline settings-btn-v2" onClick={async () => {
                     setIsTesting(true);
-                    try { await testConnection(apiKey, model); setTestResult({ success: true, message: "Connection successful!" }); }
+                    try {
+                      await testConnection(apiKey, model);
+                      setTestResult({ success: true, message: "Connection successful!" });
+                      refreshLiveModels(apiKey, true);
+                    }
                     catch (e) { setTestResult({ success: false, message: e.message }); }
                     finally { setIsTesting(false); }
                   }}>
@@ -268,37 +358,54 @@ const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
               <div className="form-field mt-4">
                 <label htmlFor="modelSelect" className="settings-label-v2">
                   AI Model
-                  <span className="info-icon" title="Select the model architecture. Gemini 1.5 Pro is recommended for complex reasoning." />
+                  <span
+                    className="info-icon"
+                    title="Auto mode automatically picks the best live stable model for each task and adapts if a model retires. Any model available to your API key is selectable."
+                  />
                 </label>
                 
                 {!isCustomModel ? (
-                  <select 
-                    id="modelSelect" 
-                    className="select-control settings-select-v2" 
-                    value={model} 
-                    onChange={(e) => {
-                      if (e.target.value === "custom_option") {
-                        setIsCustomModel(true);
-                        setModel("");
-                      } else {
-                        setModel(e.target.value);
-                      }
-                    }}
-                  >
-                    {KNOWN_MODELS.map(m => (
-                      <option key={m.value} value={m.value} disabled={m.isPremium && !isPro}>
-                        {m.label} {m.isPremium ? "(Premium)" : ""}
+                  <div className="settings-input-group">
+                    <select 
+                      id="modelSelect" 
+                      className="select-control settings-select-v2" 
+                      value={model} 
+                      onChange={(e) => {
+                        if (e.target.value === "custom_option") {
+                          setIsCustomModel(true);
+                          setModel("");
+                        } else {
+                          setModel(e.target.value);
+                        }
+                      }}
+                    >
+                      <option value={AUTO_MODEL_ID}>
+                        Auto (Recommended — adapts automatically)
                       </option>
-                    ))}
-                    <option value="custom_option">Custom Model ID...</option>
-                  </select>
+                      {availableModels.map(m => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                      <option value="custom_option">Custom Model ID...</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="outline settings-btn-v2"
+                      disabled={isLoadingModels || (apiKey || "").trim().length < 30}
+                      onClick={() => refreshLiveModels(apiKey, true)}
+                      title="Refresh live models from Google Gemini API"
+                    >
+                      {isLoadingModels ? "Refreshing..." : "Refresh"}
+                    </button>
+                  </div>
                 ) : (
                   <div className="settings-input-group">
                     <input
                       type="text"
                       value={model}
                       onChange={(e) => setModel(e.target.value)}
-                      placeholder="e.g. gemini-1.5-pro"
+                      placeholder="e.g. gemini-2.5-flash"
                       className="settings-input-v2"
                       autoFocus
                     />
@@ -308,6 +415,24 @@ const SettingsModal = ({ isOpen, onClose, data, setData, onOpenModal }) => {
                     }}>Cancel</button>
                   </div>
                 )}
+                <p className="text-xs text-muted mt-1">
+                  {modelListSource === "live"
+                    ? `Showing ${availableModels.length} live models accessible to your API key.`
+                    : "Using bundled fallback list until live models are loaded with a valid API key."}
+                </p>
+              </div>
+
+              <div className="form-field mt-3 flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  id="preferPro"
+                  checked={preferPro}
+                  onChange={(e) => setPreferPro(e.target.checked)}
+                  className="checkbox-control"
+                />
+                <label htmlFor="preferPro" className="settings-label-v2 no-margin">
+                  Prefer Pro model for deep analysis (in Auto mode)
+                </label>
               </div>
 
               <div className="form-field mt-4 flex items-center gap-2">

@@ -6,11 +6,21 @@ import { evaluateVCPTightnessFromCandles } from "./utils/calculateVcpTightness.t
 import { evaluateIPOTag } from "./utils/detectYoungIPO";
 import { evaluateIPOBase } from "./utils/detectIPOBase";
 import { getBulkStockVerdicts } from "./services/ai.js";
-import { fetchStockData, fetchStockQuotes } from "./utils/yahooFinanceMap.js";
+import { fetchStockData, fetchStockQuotes, isMarketOpenForCountry } from "./utils/yahooFinanceMap.js";
 import { CONFIG } from "./constants/config.js";
 import stockMetadata from "./constants/stockMetadata.json";
 import { executeChartinkFetch } from "./services/chartinkService.js";
 import { loadData, saveData } from "./services/storage.js";
+import {
+  consumeNotificationTarget,
+  sendNotification,
+} from "./services/notificationService.js";
+import {
+  evaluateEarningsAlerts,
+  evaluateGttRiskAlerts,
+  evaluateStopLossAlert,
+  getOpenJournalPositions,
+} from "./services/positionAlertService.js";
 import {
   connectKiteMcp,
   clearKiteMcpToken,
@@ -18,7 +28,7 @@ import {
   fetchKiteMcpPortfolioData,
   getKiteMcpConnectionStatus,
 } from "./services/kiteMcpClient.js";
-import { reconcileKiteSync } from "./utils/journalSyncReconciler.js";
+import { reconcileKiteSync, cleanJournalSymbol } from "./utils/journalSyncReconciler.js";
 import { autoDetectAndParseCSV, convertWorkbookToCSV } from "./utils/tradeImportParser.js";
 
 ensureKiteMcpOriginRule();
@@ -207,6 +217,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           },
         };
         await saveData(nextData);
+        notifyGttRiskIfNeeded(nextJournals, stats?.gttWarnings, country, appData?.uiConfig).catch(() => {});
         sendResponse({
           success: true,
           stats,
@@ -310,6 +321,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           },
         };
         await saveData(nextData);
+        notifyGttRiskIfNeeded(nextJournals, stats?.gttWarnings, country, appData?.uiConfig).catch(() => {});
         sendResponse({ success: true, stats, tradeCount: trades.length });
       } catch (err) {
         sendResponse({
@@ -430,6 +442,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     });
     
     sendResponse({ status: "started" });
+  }
+
+  if (message.action === "SYNC_NOTIFICATION_ALARMS") {
+    syncNotificationAlarms()
+      .then(() => sendResponse({ success: true }))
+      .catch((err) => sendResponse({ success: false, error: err?.message || "Failed to sync notification alarms" }));
+    return true;
   }
 
   if (message.action === "STOP_BULK_AI") {
@@ -643,6 +662,203 @@ async function resolveKiteTokenFromMaster(symbol, exchange = "NSE") {
   return null;
 }
 
+const OPEN_POSITIONS_SL_ALARM = "OPEN_POSITIONS_SL_ALARM";
+const DAILY_EARNINGS_ALERT_ALARM = "DAILY_EARNINGS_ALERT_ALARM";
+
+async function notifyGttRiskIfNeeded(journals, gttWarnings, country, uiConfig) {
+  try {
+    const alerts = evaluateGttRiskAlerts(journals, gttWarnings, country);
+    for (const alert of alerts) {
+      await sendNotification({
+        title: alert.title,
+        message: alert.message,
+        uiConfig,
+        category: "gtt",
+        dedupeKey: alert.dedupeKey,
+        signature: alert.signature,
+      });
+    }
+  } catch (err) {
+    console.warn("[BG] GTT risk notification check failed:", err?.message || err);
+  }
+}
+
+async function runOpenPositionSlChecks() {
+  const summary = { checked: 0, alertsTriggered: 0, notificationsSent: 0, skippedReason: null };
+  try {
+    const db = await _getStorageData();
+    const uiConfig = db?.uiConfig || {};
+    if (uiConfig.enableNotifications === false || uiConfig.notifyPriceAlerts === false) {
+      summary.skippedReason = "SL alerts are disabled in Rules.";
+      return summary;
+    }
+
+    const bufferPct = Number(uiConfig.notifySlBufferPct) > 0 ? Number(uiConfig.notifySlBufferPct) : 1;
+    let anyMarketOpen = false;
+
+    for (const country of ["IN", "US"]) {
+      if (!isMarketOpenForCountry(country)) continue;
+      anyMarketOpen = true;
+      const journals = db?.journals?.[country] || [];
+      const openWithSl = getOpenJournalPositions(journals).filter((p) => p.stopLoss);
+      if (openWithSl.length === 0) continue;
+
+      const symbols = openWithSl.map((p) => p.symbol);
+      const quotes = await fetchStockQuotes(symbols, country, null, true);
+      const priceMap = new Map();
+      (Array.isArray(quotes) ? quotes : []).forEach((q) => {
+        if (q?.symbol && Number(q.currentPrice) > 0) {
+          priceMap.set(cleanJournalSymbol(q.symbol), Number(q.currentPrice));
+        }
+      });
+
+      for (const pos of openWithSl) {
+        summary.checked += 1;
+        const px = priceMap.get(pos.symbol);
+        if (!px) continue;
+        const alert = evaluateStopLossAlert(pos, px, bufferPct);
+        if (!alert) continue;
+        summary.alertsTriggered += 1;
+
+        const res = await sendNotification({
+          title: alert.title,
+          message: alert.message,
+          uiConfig,
+          category: "sl",
+          dedupeKey: `${country}:${pos.symbol}`,
+          signature: alert.level,
+          symbol: pos.symbol,
+        });
+        if (res?.sent) summary.notificationsSent += 1;
+      }
+    }
+
+    if (!anyMarketOpen) {
+      summary.skippedReason = "Market is currently closed.";
+    }
+    console.log("[BG] Open position SL check summary:", summary);
+    return summary;
+  } catch (err) {
+    console.warn("[BG] Open position SL check failed:", err?.message || err);
+    summary.skippedReason = err?.message || "SL check failed.";
+    return summary;
+  }
+}
+
+async function runDailyEarningsAlertChecks() {
+  try {
+    const db = await _getStorageData();
+    const uiConfig = db?.uiConfig || {};
+    if (uiConfig.enableNotifications === false || uiConfig.notifyEarningsAlerts === false) {
+      return;
+    }
+
+    const daysAhead =
+      typeof uiConfig.notifyEarningsDaysAhead === "number" && uiConfig.notifyEarningsDaysAhead >= 0
+        ? uiConfig.notifyEarningsDaysAhead
+        : 3;
+
+    for (const country of ["IN", "US"]) {
+      const journals = db?.journals?.[country] || [];
+      const openPositions = getOpenJournalPositions(journals);
+      if (openPositions.length === 0) continue;
+
+      const symbols = openPositions.map((p) => p.symbol);
+      const quotes = await fetchStockQuotes(symbols, country, null, false);
+      const alerts = evaluateEarningsAlerts(openPositions, quotes, daysAhead, country);
+
+      for (const alert of alerts) {
+        await sendNotification({
+          title: alert.title,
+          message: alert.message,
+          uiConfig,
+          category: "earnings",
+          dedupeKey: alert.dedupeKey,
+          signature: alert.signature,
+          symbol: alert.symbol,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("[BG] Daily earnings alert check failed:", err?.message || err);
+  }
+}
+
+async function ensureAlarmSchedule(name, periodInMinutes, delayInMinutes = undefined) {
+  const existing = await new Promise((resolve) => {
+    chrome.alarms.get(name, (alarm) => resolve(alarm || null));
+  });
+  if (existing && existing.periodInMinutes === periodInMinutes) {
+    return; // Already scheduled with the same interval — don't reset the countdown!
+  }
+  const opts = { periodInMinutes };
+  if (typeof delayInMinutes === "number") {
+    opts.delayInMinutes = delayInMinutes;
+  }
+  chrome.alarms.create(name, opts);
+}
+
+// Click handler for native Chrome notifications (lazy-attached because "notifications" is optional_permissions)
+let notificationClickListenerAttached = false;
+function ensureNotificationClickListener() {
+  if (notificationClickListenerAttached) return;
+  if (typeof chrome !== "undefined" && chrome.notifications?.onClicked) {
+    notificationClickListenerAttached = true;
+    chrome.notifications.onClicked.addListener(async (notificationId) => {
+      try {
+        chrome.notifications.clear(notificationId);
+        const target = await consumeNotificationTarget(notificationId);
+        const url = target?.url
+          ? target.url
+          : target?.symbol
+            ? chrome.runtime.getURL(`dashboard.html?symbol=${encodeURIComponent(target.symbol)}`)
+            : chrome.runtime.getURL("dashboard.html");
+        chrome.tabs.create({ url });
+      } catch (_err) {}
+    });
+  }
+}
+
+async function syncNotificationAlarms() {
+  if (typeof chrome === "undefined" || !chrome.alarms) return;
+  try {
+    ensureNotificationClickListener();
+    const db = await _getStorageData();
+    const uiConfig = db?.uiConfig || {};
+    const masterOn = uiConfig.enableNotifications !== false;
+    const slOn = masterOn && uiConfig.notifyPriceAlerts !== false;
+    const earningsOn = masterOn && uiConfig.notifyEarningsAlerts !== false;
+
+    const rawInterval = Number(uiConfig.notifyPriceIntervalMin);
+    const intervalMin = [1, 5, 15].includes(rawInterval) ? rawInterval : 5;
+
+    if (slOn) {
+      await ensureAlarmSchedule(OPEN_POSITIONS_SL_ALARM, intervalMin);
+    } else {
+      await chrome.alarms.clear(OPEN_POSITIONS_SL_ALARM).catch(() => {});
+    }
+
+    if (earningsOn) {
+      await ensureAlarmSchedule(DAILY_EARNINGS_ALERT_ALARM, 720, 2);
+    } else {
+      await chrome.alarms.clear(DAILY_EARNINGS_ALERT_ALARM).catch(() => {});
+    }
+  } catch (err) {
+    console.warn("[BG] Failed to sync notification alarms:", err?.message || err);
+  }
+}
+
+// Keep notification alarms & click listener in sync when persisted uiConfig changes
+if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === "local" && changes?.trading_app_data) {
+      syncNotificationAlarms();
+    }
+  });
+}
+
+ensureNotificationClickListener();
+
 // Chrome MV3 Alarm Listener to wake up service worker if terminated during countdown delay
 if (typeof chrome !== "undefined" && chrome.alarms?.onAlarm) {
   chrome.alarms.onAlarm.addListener(async (alarm) => {
@@ -654,9 +870,15 @@ if (typeof chrome !== "undefined" && chrome.alarms?.onAlarm) {
           processAiQueue();
         }
       }
+    } else if (alarm.name === OPEN_POSITIONS_SL_ALARM) {
+      await runOpenPositionSlChecks();
+    } else if (alarm.name === DAILY_EARNINGS_ALERT_ALARM) {
+      await runDailyEarningsAlertChecks();
     }
   });
 }
+
+syncNotificationAlarms();
 
 // Restore active task when Service Worker starts up after being terminated by MV3 lifecycle
 if (typeof chrome !== "undefined") {
@@ -943,6 +1165,17 @@ async function processAiQueue() {
       payload: { updatedCount: finalUpdatedCount }
     }).catch(() => {});
 
+    _getStorageData()
+      .then((latestDb) =>
+        sendNotification({
+          title: "Bulk AI Analysis Complete",
+          message: `${finalUpdatedCount} stock verdict${finalUpdatedCount === 1 ? "" : "s"} updated${watchlistName ? ` in ${watchlistName}` : ""}.`,
+          uiConfig: latestDb?.uiConfig || {},
+          category: "bulkAi",
+        })
+      )
+      .catch(() => {});
+
   } catch (error) {
     console.error("Background AI Analysis Failed:", error);
     await saveActiveBulkAiTask(null);
@@ -950,6 +1183,17 @@ async function processAiQueue() {
       action: "BULK_AI_ANALYSIS_FAILED",
       payload: { error: error.message || String(error) }
     }).catch(() => {});
+
+    _getStorageData()
+      .then((dbData) =>
+        sendNotification({
+          title: "Bulk AI Analysis Failed",
+          message: error?.message || String(error),
+          uiConfig: dbData?.uiConfig || {},
+          category: "bulkAi",
+        })
+      )
+      .catch(() => {});
   } finally {
     isAiProcessing = false;
   }

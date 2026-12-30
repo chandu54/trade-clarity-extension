@@ -1,4 +1,4 @@
-# TradeClarity.market (v3.5.2)
+# TradeClarity.market (v3.6.0)
 
 **Your disciplined path to smarter trades.**
 
@@ -112,6 +112,19 @@ High-performance workstation modal for technical chart analysis:
 - **Proprietary Strategy Library**: Build custom prompt templates using dynamic variables (`{stocks}`, `{sectors}`, `{tickers}`) for Watchlist, Phenomena, or Single Stock analysis.
 - **Category Analysis**: Modal-based drill-down view featuring "Bird's Eye" mini-candlestick grids and deep AI institutional research reports.
 - **Analytics Dashboard**: Interactive distribution charts by Sector, Tags, Tradable status, and custom parameters with printable PDF reports.
+
+---
+
+### 🔔 10. Native Chrome Notifications & Alert Center (v3.6.0)
+Stay on top of open positions and background jobs without keeping the dashboard tab open:
+- **Header Bell Icon & Alert Center**: Dedicated notification center with a live red unread-count badge, day-wise collapsible grouping (`Today`, `Yesterday`, formatted dates), quick filter pills (`All`, `Unread`, and category filters), color-coded category badges, per-alert **Mark as read / unread** and **Delete**, plus **Mark all read** and **Clear all**.
+- **Optional Browser Permission (`optional_permissions: ["notifications"]`)**: Never blocks install or updates; grant or decline anytime from **Bell Icon → Rules**. All other extension features work normally even if declined.
+- **Open Position SL Proximity & Breach Alerts**: Runs in the background via `chrome.alarms` (1 / 5 / 15 min, market-hours only) with configurable **Warning Buffer (% above SL)**. Alerts once per symbol per level per day (`Approaching SL` → escalates to `SL Hit`).
+- **Risk & Workflow Alerts**:
+  - **Unprotected Position / GTT Mismatch**: Fires after Kite MCP / Console Tradebook sync if an open position has no stop-loss or a GTT quantity mismatch.
+  - **Upcoming Earnings Warnings**: Daily check notifying when an open position reports earnings within your configured days-ahead window (default 3 days).
+  - **Bulk AI Complete / Failed**: Notifies when a background Bulk AI analysis run finishes or fails.
+- **Built-in Testing & Click-to-Open**: Includes a **Send Test Alert** button inside **Rules**. Clicking any native Chrome notification jumps straight to that symbol in the dashboard.
 
 ---
 

@@ -1114,10 +1114,20 @@ export default function MiniCandlestickChart({
       }
 
       // Synchronize SVG drawings overlay with updated coordinates on the next frames
-      requestAnimationFrame(() => {
+      let cancelled = false;
+      let timerId = null;
+      const rafId = requestAnimationFrame(() => {
+        if (cancelled) return;
         setTick((t) => t + 1);
-        setTimeout(() => setTick((t) => t + 1), 60);
+        timerId = setTimeout(() => {
+          if (!cancelled) setTick((t) => t + 1);
+        }, 60);
       });
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+        if (timerId !== null) clearTimeout(timerId);
+      };
     }
   }, [data?.candlesticks, interactive, timeframe, applyTimeframeCamera, selectedBenchmark, benchmarkMode, benchmarkCandles?.length, maSettings]);
 

@@ -18,6 +18,7 @@ import UserGuideModal from "./components/UserGuideModal";
 import DataManagementModal from "./components/DataManagementModal";
 import WeeklyFeedbackModal from "./components/WeeklyFeedbackModal";
 import AutomationModal from "./components/AutomationModal";
+import NotificationsModal from "./components/NotificationsModal";
 import { ToastProvider, useToast } from "./components/ToastContext";
 import { ConfirmProvider, useConfirm } from "./components/ConfirmContext";
 import "./styles.css";
@@ -48,6 +49,7 @@ function AppContent() {
   const [activeTab, setActiveTab] = useState("watchlists");
   const [quickLogSymbol, setQuickLogSymbol] = useState(null);
   const [externalFilter, setExternalFilter] = useState(null);
+  const [showNotifications, setShowNotifications] = useState(false);
 
   const { theme, toggleTheme } = useTheme(data?.theme, (newTheme) => {
     setData(prev => ({ ...prev, theme: newTheme }));
@@ -680,6 +682,8 @@ function AppContent() {
         onManageTags={() => modals.setShowManageTags(true)}
         onShowSettings={() => modals.setShowSettings(true)}
         onShowUserGuide={() => modals.setShowUserGuide(true)}
+        onShowNotifications={() => setShowNotifications(true)}
+        notificationsEnabled={data?.uiConfig?.enableNotifications !== false}
         onManageWatchlists={() => modals.setShowManageWatchlists(true)}
         theme={theme}
         onToggleTheme={toggleTheme}
@@ -813,6 +817,15 @@ function AppContent() {
           data={data}
           setData={setData}
           onClose={() => modals.setShowEditingRules(false)}
+        />
+      )}
+
+      {showNotifications && (
+        <NotificationsModal
+          isOpen={showNotifications}
+          data={data}
+          setData={setData}
+          onClose={() => setShowNotifications(false)}
         />
       )}
 

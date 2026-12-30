@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-29",
+  "notes": "Host this file (e.g. GitHub Raw or your domain) and set CONFIG.REMOTE_MODELS_CONFIG_URL in src/constants/config.js to update Auto Mode tier rankings without shipping a Chrome Web Store release.",
+  "tiers": {
+    "fast-json": [
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.6-flash",
+      "gemini-3.7-flash"
+    ],
+    "balanced-json": [
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-3.6-flash",
+      "gemini-3.7-flash"
+    ],
+    "reasoning-text": [
+      "gemini-2.5-flash",
+      "gemini-3.5-flash",
+      "gemini-2.5-pro"
+    ]
+  },
+  "exclude": []
+}

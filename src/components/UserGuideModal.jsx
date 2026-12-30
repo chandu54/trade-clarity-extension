@@ -62,7 +62,7 @@ export default function UserGuideModal({
       isOpen={isOpen}
       onClose={onClose}
       title="User Manual"
-      subtitle="v3.5.2 · Mastering your swing trading process with TradeClarity.market"
+      subtitle="v3.6.0 · Mastering your swing trading process with TradeClarity.market"
       className="modal-user-guide"
     >
       <div className="modal-body user-guide-body user-guide-layout">
@@ -115,6 +115,12 @@ export default function UserGuideModal({
             className={`guide-menu-btn ${activeTab === "zerodha" ? "active" : ""}`}
           >
             <span>Zerodha Integration</span>
+          </button>
+          <button
+            onClick={() => setActiveTab("notifications")}
+            className={`guide-menu-btn ${activeTab === "notifications" ? "active" : ""}`}
+          >
+            <span>Notifications & Alerts</span>
           </button>
         </div>
 
@@ -1446,6 +1452,46 @@ export default function UserGuideModal({
                   <li>
                     <strong>Live Quotes Refresh:</strong> Click the refresh button (<code>↻</code>) in the panel header to trigger a background sync of latest prices and daily percentage changes.
                   </li>
+                </ul>
+              </Section>
+            </>
+          )}
+
+          {activeTab === "notifications" && (
+            <>
+              <Section
+                title="1. Header Bell Icon & Alert Center"
+                icon="🔔"
+                location="Top-Right Header → Bell Icon"
+              >
+                <p>
+                  TradeClarity sends native Chrome desktop notifications and logs every alert inside the dedicated <strong>Alerts</strong> feed behind the bell icon—with a live red unread badge.
+                </p>
+                <ul className="guide-list">
+                  <li><strong>Day-Wise Grouping:</strong> Alerts are organized under collapsible <em>Today</em>, <em>Yesterday</em>, and date headers with total and unread counts.</li>
+                  <li><strong>Filtering & Badges:</strong> Quickly filter by <em>All</em>, <em>Unread</em>, or alert category (SL Alert, Risk / GTT, Earnings, Bulk AI).</li>
+                  <li><strong>Read & Delete Controls:</strong> Toggle <strong>Mark as read / unread</strong> or <strong>Delete</strong> on individual alerts, or use <strong>Mark all read</strong> and <strong>Clear all</strong>.</li>
+                  <li><strong>Click-to-Open:</strong> Clicking any native Chrome notification opens the dashboard straight to that symbol.</li>
+                </ul>
+              </Section>
+
+              <Section title="2. Alert Rules & Optional Permission" icon="⚙️">
+                <p>
+                  Notifications use Chrome's <strong>optional permission</strong>, so installing or updating TradeClarity never forces notification access. All other features continue working if declined.
+                </p>
+                <ul className="guide-list">
+                  <li><strong>Open Position SL Alerts:</strong> Background check every <strong>1 / 5 / 15 min</strong> during market hours (no need to keep the Journal tab open). Set your <strong>Warning Buffer (% above SL)</strong>—for example, <code>1%</code> warns near <code>-4%</code> on a <code>-5%</code> stop-loss.</li>
+                  <li><strong>Smart Daily Dedupe:</strong> Fires once per symbol per level per day (<em>Approaching SL</em> → escalates to <em>SL Hit</em> if breached).</li>
+                  <li><strong>Unprotected / GTT Mismatch:</strong> Alerts after Kite MCP or Console Tradebook sync if an open position has no SL or a GTT quantity mismatch.</li>
+                  <li><strong>Upcoming Earnings:</strong> Daily heads-up when an open position reports earnings within your configured days-ahead window.</li>
+                  <li><strong>Bulk AI Complete:</strong> Notifies when a background Bulk AI run finishes or fails.</li>
+                </ul>
+              </Section>
+
+              <Section title="3. Testing & Troubleshooting" icon="🧪">
+                <ul className="guide-list">
+                  <li><strong>Send Test Alert:</strong> Sends a sample Chrome notification and logs it in the <strong>Alerts</strong> tab.</li>
+                  <li><strong>No banner on Windows?</strong> Check the Windows Notification Center and confirm <em>Do not disturb</em> is off and <em>Google Chrome</em> banners are enabled in Windows Settings.</li>
                 </ul>
               </Section>
             </>
